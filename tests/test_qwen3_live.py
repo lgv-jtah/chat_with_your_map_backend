@@ -87,3 +87,41 @@ def test_analysis_question_plans_filter_agent_with_operation(client: Qwen3Client
         + (" (udp_analysis would also be accepted for this question)" if allow_udp else "")
         + f": {plans}"
     )
+
+
+_FIRST_TURN_QUESTIONS = [
+    ("hamburg", "Zeige Schulen in Altona"),
+    ("hamburg", "Wie viele Krankenhäuser gibt es in Wandsbek?"),
+    ("munich", "Wo ist die Hugo-Wolf-Straße 57?"),
+    ("munich", "Zeige die Energieeffizienzklasse"),
+    ("munich", "Zoom zum Harthof"),
+]
+
+
+def _planned_tools(client: Qwen3Client, city: str, question: str) -> list[tuple[str, dict]]:
+    result = client.plan(question, **plan_request(load_profile(city), "de"))
+    return [(step["agent_name"], step.get("args", {})) for step in result["steps"]]
+
+
+def _first_turn_ok(city: str, question: str, steps: list[tuple[str, dict]]) -> bool:
+    names = {name for name, _ in steps}
+    if question.startswith("Zeige Schulen"):
+        return "layer_resolver" in names or any(n == "filter_agent" and a.get("layerId") for n, a in steps)
+    if question.startswith("Wie viele"):
+        counted = "layer_resolver" in names and any(n == "filter_agent" and a.get("operation") for n, a in steps)
+        return counted or "udp_analysis" in names
+    if question.startswith("Wo ist"):
+        return "location_extractor" in names and not names & {"layer_resolver", "filter_agent"}
+    if question.startswith("Zeige die Energie"):
+        return "layer_resolver" in names
+    return "location_extractor" in names and "layer_resolver" not in names
+
+
+@pytest.mark.parametrize(("city", "question"), _FIRST_TURN_QUESTIONS)
+def test_first_turn_planning_tools(client: Qwen3Client, city: str, question: str):
+    # Sampling is not deterministic: allow up to 3 attempts.
+    attempts = [_planned_tools(client, city, question) for _ in range(3)]
+    for steps in attempts:
+        if _first_turn_ok(city, question, steps):
+            return
+    pytest.fail(f"no attempt planned the expected tools: {[[n for n, _ in a] for a in attempts]}")

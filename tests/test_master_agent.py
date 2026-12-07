@@ -2,7 +2,11 @@
 building (cmym-agent-architecture.md Section 10.5)."""
 
 from cwym_agent.city_profile import load_profile
-from cwym_agent.components.master_agent import MasterAgentComponent
+import re
+
+import pytest
+
+from cwym_agent.components.master_agent import MasterAgentComponent, plan_request
 from cwym_agent.geodata.conversation_context import ConversationContext, MapStateIn
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.types import LayerMatch
@@ -26,12 +30,12 @@ class TestBuildPlanningPrompt:
 
         component.run("Wo finde ich Schulen?")
 
-        assert llm.prompts == ["Wo finde ich Schulen?"]
+        assert llm.prompts == ["Wo finde ich Schulen?"]  # user prompt stays bare
 
     def test_empty_context_leaves_query_untouched(self):
         """First turn: no active layers, no filters, no history - the
-        prompt must be exactly what it was before this feature existed,
-        not an empty '## Aktueller Kartenzustand' header."""
+        user prompt stays bare (the general rules are in the system
+        prompt), not an empty '## Aktueller Kartenzustand' header."""
 
         llm = _RecordingLlm()
         component = MasterAgentComponent(_PROFILE, llm=llm)
@@ -74,6 +78,38 @@ class TestBuildPlanningPrompt:
         # The prompt sent to the LLM is enriched, but run() doesn't leak
         # it anywhere else - only plan_json is returned.
         assert "Kontaktformular öffnen" in llm.prompts[0]
+
+
+def _follow_up_prompt(profile) -> str:
+    llm = _RecordingLlm()
+    context = ConversationContext(map_state=MapStateIn(active_layer_ids=["1732"]), history=[])
+    MasterAgentComponent(profile, llm=llm).run("Nur die Gymnasien?", context=context)
+    return llm.prompts[0]
+
+
+class TestPlanningRules:
+    @pytest.mark.parametrize("city", ["hamburg", "munich"])
+    def test_general_rules_in_system_prompt(self, city):
+        system_prompt = plan_request(load_profile(city), "de")["system_prompt"]
+
+        assert "nie nur location_extractor" in system_prompt
+        assert "in derselben Antwort" in system_prompt
+
+    def test_follow_up_rules_include_analysis_rule(self):
+        assert "udp_analysis" in _follow_up_prompt(_PROFILE)
+
+    def test_follow_up_rules_without_analysis_agent(self):
+        prompt = _follow_up_prompt(_PROFILE.model_copy(update={"analysis_agent": None}))
+
+        assert "udp_analysis" not in prompt
+        numbers = [int(n) for n in re.findall(r"^(\d+)\. ", prompt, re.MULTILINE)]
+        assert numbers == list(range(1, 9))
+
+    def test_follow_up_rules_are_city_neutral(self):
+        prompt = _follow_up_prompt(_PROFILE)
+        rules = prompt[prompt.index("Regeln für Folgefragen") :]
+
+        assert "Hamburg" not in rules and "München" not in rules
 
 
 class _FixedPlanLlm:

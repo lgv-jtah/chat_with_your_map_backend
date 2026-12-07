@@ -12,7 +12,7 @@ German context block and prepended to the query text handed to
 verbatim as the user-role turn, next to the system prompt and tool
 definitions built here from the city profile (``plan_request``), so
 this only enriches what the planner sees of *this turn*, without
-touching that system prompt at all. A follow-up
+touching the profile-dependent part of that system prompt. A follow-up
 like "Kannst du mir nur die Gymnasien zeigen?" only has a chance of
 resolving correctly if the planner can see that a Schulen layer is
 already active.
@@ -28,8 +28,8 @@ from cwym_agent import observability
 from cwym_agent.bridge import AGUIEventBridge
 from cwym_agent.city_profile import CityProfile
 from cwym_agent.geodata.conversation_context import (
-    PLANNING_RULES_BLOCK,
     ConversationContext,
+    planning_rules_block,
     render_context_block,
 )
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
@@ -47,6 +47,20 @@ _PLAN_SYSTEM_PROMPT = (
     "die Werkzeuge auf, die für die Anfrage tatsächlich relevant sind. "
     "Wenn die Anfrage keinen Bezug zur Karte hat (z.B. Small Talk), rufe "
     "kein Werkzeug auf."
+)
+
+# Rules that hold for every request, first turn included; appended to the
+# system prompt (constant per profile/language, so it stays cacheable). Has no
+# format placeholders of its own.
+_GENERAL_PLANNING_RULES = (
+    "Regeln:\n"
+    "- Eine Anfrage, die Objekte anzeigen, filtern, zählen oder auswerten "
+    "will, braucht immer eine Kartenebene: plane dafür layer_resolver (oder, "
+    "bei einer Folgefrage, filter_agent mit der layerId einer aktiven "
+    "Ebene), nie nur location_extractor.\n"
+    "- Soll gefiltert, gezählt oder ausgewertet werden, plane layer_resolver "
+    "und filter_agent (mit operation) in derselben Antwort zusammen, nie "
+    "nacheinander."
 )
 
 _ANALYSIS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -80,7 +94,9 @@ def plan_request(profile: CityProfile, language: str) -> dict:
         "system_prompt": _PLAN_SYSTEM_PROMPT.format(
             city_genitive=profile.prompt.city_genitive,
             query_language=LANGUAGE_NAMES[language].adjective,
-        ),
+        )
+        + "\n\n"
+        + _GENERAL_PLANNING_RULES,
         "tools": as_openai_tools(sub_agent_specs(profile)),
     }
 
@@ -90,6 +106,8 @@ class MasterAgentComponent:
     def __init__(self, profile: CityProfile, llm: Any | None = None):
         self.llm = llm if llm is not None else Qwen3Client()
         self.default_language = profile.default_language
+        # Same condition under which sub_agent_specs offers udp_analysis.
+        self._with_analysis = profile.analysis_agent is not None
         self._plan_requests = {language: plan_request(profile, language) for language in profile.languages}
 
     @component.output_types(plan_json=dict)
@@ -136,9 +154,8 @@ class MasterAgentComponent:
 
         return {"plan_json": plan}
 
-    @staticmethod
     def _build_planning_prompt(
-        query: str, context: ConversationContext | None, layer_catalog: LayerCatalog | None
+        self, query: str, context: ConversationContext | None, layer_catalog: LayerCatalog | None
     ) -> str:
         if context is None:
             return query
@@ -146,8 +163,9 @@ class MasterAgentComponent:
         context_block = render_context_block(context, layer_catalog)
         if not context_block:
             # First turn, or a follow-up with genuinely nothing to carry
-            # forward - keep the prompt exactly what it was before this
-            # feature existed.
+            # forward - the bare query on purpose: the follow-up rules refer
+            # to state that does not exist, and the rules that apply to any
+            # request live in the system prompt.
             return query
 
-        return f'{context_block}\n\n{PLANNING_RULES_BLOCK}\nNutzeranfrage: "{query}"'
+        return f'{context_block}\n\n{planning_rules_block(self._with_analysis)}\nNutzeranfrage: "{query}"'
