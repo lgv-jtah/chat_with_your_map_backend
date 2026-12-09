@@ -8,6 +8,7 @@ prompts in ``Qwen3Client``.
 """
 
 import os
+from collections.abc import Callable
 
 import pytest
 
@@ -87,3 +88,70 @@ def test_analysis_question_plans_filter_agent_with_operation(client: Qwen3Client
         + (" (udp_analysis would also be accepted for this question)" if allow_udp else "")
         + f": {plans}"
     )
+
+
+_FIRST_TURN_QUESTIONS = [
+    ("hamburg", "Zeige Schulen in Altona"),
+    ("hamburg", "Wie viele Krankenhäuser gibt es in Wandsbek?"),
+    ("munich", "Wo ist die Hugo-Wolf-Straße 57?"),
+    ("munich", "Zeige die Energieeffizienzklasse"),
+    ("munich", "Zoom zum Harthof"),
+]
+
+
+def _planned_tools(client: Qwen3Client, city: str, question: str) -> list[tuple[str, dict]]:
+    result = client.plan(question, **plan_request(load_profile(city), "de"))
+    return [(step["agent_name"], step.get("args", {})) for step in result["steps"]]
+
+
+Steps = list[tuple[str, dict]]
+
+
+def _shows_layer(steps: Steps) -> bool:
+    names = {name for name, _ in steps}
+    return "layer_resolver" in names or any(n == "filter_agent" and a.get("layerId") for n, a in steps)
+
+
+def _counts_objects(steps: Steps) -> bool:
+    names = {name for name, _ in steps}
+    counted = "layer_resolver" in names and any(n == "filter_agent" and a.get("operation") for n, a in steps)
+    return counted or "udp_analysis" in names
+
+
+def _address_lookup(steps: Steps) -> bool:
+    # A lookup in a declared dataset (layer_resolver + filter_agent lookup) is a
+    # legitimate plan for an address; layer_resolver alone or another operation is not.
+    names = {name for name, _ in steps}
+    if "location_extractor" not in names:
+        return False
+    if "layer_resolver" not in names and "filter_agent" not in names:
+        return True
+    operations = [a.get("operation") for n, a in steps if n == "filter_agent"]
+    return "layer_resolver" in names and operations == ["lookup"]
+
+
+def _place_only(steps: Steps) -> bool:
+    names = {name for name, _ in steps}
+    return "location_extractor" in names and "layer_resolver" not in names
+
+
+_FIRST_TURN_CHECKS: dict[tuple[str, str], Callable[[Steps], bool]] = {
+    ("hamburg", "Zeige Schulen in Altona"): _shows_layer,
+    ("hamburg", "Wie viele Krankenhäuser gibt es in Wandsbek?"): _counts_objects,
+    ("munich", "Wo ist die Hugo-Wolf-Straße 57?"): _address_lookup,
+    ("munich", "Zeige die Energieeffizienzklasse"): lambda steps: "layer_resolver" in {n for n, _ in steps},
+    ("munich", "Zoom zum Harthof"): _place_only,
+}
+
+
+@pytest.mark.parametrize(("city", "question"), _FIRST_TURN_QUESTIONS)
+def test_first_turn_planning_tools(client: Qwen3Client, city: str, question: str):
+    check = _FIRST_TURN_CHECKS[(city, question)]  # KeyError: question without expectation
+    # Sampling is not deterministic: allow up to 3 attempts, stop at the first pass.
+    attempts: list[Steps] = []
+    for _ in range(3):
+        steps = _planned_tools(client, city, question)
+        attempts.append(steps)
+        if check(steps):
+            return
+    pytest.fail(f"no attempt planned the expected tools: {attempts}")
