@@ -111,7 +111,7 @@ Qwen3Settings` and `cwym_agent.geodata.settings.GeodataSettings`):
 | `CWYM_CITY_PROFILE` | `hamburg` | City profile of this deployment: a name under the profiles directory (`profiles/<name>/profile.yaml`) or a path to a profile YAML file. Validated at startup; a missing or invalid profile stops the server with a message naming the file and field. See "City profiles" below |
 | `CWYM_PROFILES_DIR` | `profiles/` in the repo (Docker: `/app/profiles`) | Directory holding the city profiles |
 | `CWYM_QWEN3_BASE_URL` | `http://10.200.160.182:5555/v1` | vLLM server's OpenAI-compatible base URL |
-| `CWYM_QWEN3_MODEL` | `Qwen/Qwen3.8-27B` | Model name to request |
+| `CWYM_QWEN3_MODEL` | `Qwen/Qwen4-35B-A3B` | Model name to request |
 | `CWYM_QWEN3_API_KEY` | `EMPTY` | API key (the server tested against requires no real auth) |
 | `CWYM_QWEN3_TIMEOUT` | `60` | Request timeout (seconds) |
 | `CWYM_QWEN3_MAX_TOKENS_PLAN` | `6144` | Max tokens for the planning call (covers the reasoning trace + tool calls) - the conversation-context block + planning rules give Qwen3 more to reason through than a bare query, and reasoning length is highly variable run to run, so this needs generous headroom |
