@@ -21,7 +21,7 @@ from cwym_agent.settings import Qwen3Settings
 
 _BASE_URL = "http://test-vllm.invalid/v1"
 _PLAN = {"system_prompt": "Plane.", "tools": []}
-_MODEL = "Qwen/Qwen3.8-27B"
+_MODEL = "Qwen/Qwen4-35B-A3B"
 
 
 def _settings() -> Qwen3Settings:

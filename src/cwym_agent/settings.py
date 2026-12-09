@@ -27,7 +27,7 @@ class Qwen3Settings:
         )
     )
     model: str = field(
-        default_factory=lambda: os.environ.get("CWYM_QWEN3_MODEL", "Qwen/Qwen3.8-27B")
+        default_factory=lambda: os.environ.get("CWYM_QWEN3_MODEL", "Qwen/Qwen4-35B-A3B")
     )
     # The vLLM server tested against requires no real authentication; the
     # OpenAI SDK still requires a non-empty string to be passed.
