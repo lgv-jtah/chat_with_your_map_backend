@@ -1,11 +1,11 @@
 """Unit tests for ``MasterAgentComponent``'s context-aware prompt
 building (cmym-agent-architecture.md Section 10.5)."""
 
-from cwym_agent.city_profile import load_profile
 import re
 
 import pytest
 
+from cwym_agent.city_profile import load_profile
 from cwym_agent.components.master_agent import MasterAgentComponent, plan_request
 from cwym_agent.geodata.conversation_context import ConversationContext, MapStateIn
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
