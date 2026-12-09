@@ -17,6 +17,7 @@ import pytest
 from cwym_agent.city_profile import load_profile
 from cwym_agent.geodata.actions import detect_action_type
 from cwym_agent.geodata.real_data_services import RealDataServices
+from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import ActionMatch, LayerMatch, LocationMatch
 from cwym_agent.llm.qwen3_client import Qwen3Client
 from cwym_agent.settings import Qwen3Settings
@@ -179,6 +180,78 @@ class TestResolveLayer:
         result = service.resolve_layer("query")
 
         assert result == high
+
+
+class TestRankFusion:
+    def test_rank_fusion_keeps_layer_pushed_out_by_inflated_scores_of_loose_term(self):
+        school = LayerMatch("Staatliche Schulen Hamburg", "s", 0.2)
+        own = [
+            LayerMatch("Eigene 1", "o1", 0.3),
+            school,
+            LayerMatch("Eigene 3", "o3", 0.15),
+            LayerMatch("Eigene 4", "o4", 0.12),
+            LayerMatch("Eigene 5", "o5", 0.1),
+        ]
+        schulstandorte = [
+            LayerMatch("Standort 1", "t1", 0.5),
+            LayerMatch("Standort 2", "t2", 0.4),
+            LayerMatch("Staatliche Schulen Hamburg", "s", 0.35),
+        ]
+        libraries = [LayerMatch(f"Bibliothek {i}", f"b{i}", 0.95 - 0.35 * (i - 1) / 15) for i in range(1, 17)]
+        layer_search = FakeLayerSearch(
+            {"alle Schulen": own, "Schulstandorte": schulstandorte, "Bildungseinrichtungen": libraries}
+        )
+
+        # Sanity: the old raw-score sort would have put the school beyond 15.
+        raw = sorted([*own, *schulstandorte, *libraries], key=lambda c: c.confidence, reverse=True)
+        assert [c.name for c in raw].index("Staatliche Schulen Hamburg") >= 15
+
+        llm = _mock_llm(["Schulstandorte, Bildungseinrichtungen", "1"])
+        service = _service(
+            layer_search=layer_search, llm=llm, settings=GeodataSettings(layer_result_top_k=15)
+        )
+        candidates = service._fuse_by_rank(
+            [layer_search.search(t) for t in ["alle Schulen", "Schulstandorte", "Bildungseinrichtungen"]]
+        )
+
+        assert candidates[0].name == "Staatliche Schulen Hamburg"
+        assert "Staatliche Schulen Hamburg" in [c.name for c in candidates[:15]]
+        assert service.resolve_layer("alle Schulen") == candidates[0]
+
+    def test_rank_fusion_weights_user_query_double(self):
+        a = LayerMatch("A", "1", 0.5)
+        b = LayerMatch("B", "2", 0.9)
+
+        # Rank 1 in the user's query beats rank 1 in an expansion term.
+        assert RealDataServices._fuse_by_rank([[a], [b]]) == [a, b]
+
+    def test_rank_fusion_sums_across_terms(self):
+        both = LayerMatch("Both", "1", 0.4)
+        only_expansion = LayerMatch("Only", "2", 0.9)
+        filler = LayerMatch("Filler", "3", 0.5)
+
+        fused = RealDataServices._fuse_by_rank(
+            [[filler, both], [only_expansion, both]]
+        )
+
+        # "Both" (rank 2 in both terms) beats "Only" (rank 1 in one term).
+        assert [c.name for c in fused] == ["Both", "Filler", "Only"]
+        assert fused.index(both) < fused.index(only_expansion)
+
+    def test_rank_fusion_returns_highest_confidence_instance_of_a_name(self):
+        low = LayerMatch("Schulen", "1", 0.3)
+        high = LayerMatch("schulen ", "2", 0.8)
+
+        fused = RealDataServices._fuse_by_rank([[low], [high]])
+
+        assert fused == [high]
+
+    def test_empty_expansion_term_list_adds_nothing(self):
+        a = LayerMatch("A", "1", 0.5)
+        b = LayerMatch("B", "2", 0.4)
+
+        assert RealDataServices._fuse_by_rank([[a, b], []]) == [a, b]
+        assert RealDataServices._fuse_by_rank([[], []]) == []
 
 
 class TestResolveLocations:

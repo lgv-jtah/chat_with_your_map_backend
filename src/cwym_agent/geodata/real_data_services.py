@@ -21,7 +21,9 @@ earlier pipeline testing), so:
 
 1. Qwen3 first proposes likely official term(s) for the query (query
    expansion, e.g. "Fahrradstationen" -> "StadtRAD"); those terms are
-   searched too, alongside the original query, and results merged -
+   searched too, alongside the original query, and results merged by
+   rank fusion with the user's query weighted double (cross-encoder
+   scores are not comparable across queries) -
    searching "StadtRAD" directly resolves it with ~0.97 confidence.
 2. Qwen3 then picks the actual best match from the merged candidate
    shortlist (disambiguation), since expansion alone can still surface
@@ -56,6 +58,11 @@ from cwym_agent.llm.qwen3_client import Qwen3Client
 
 logger = logging.getLogger(__name__)
 
+# Reciprocal rank fusion (CHAT-38): raw cross-encoder scores of different
+# queries are not comparable, so terms are merged by rank, not score.
+_RRF_K = 60
+_RRF_USER_QUERY_WEIGHT = 2.0  # the user's own query; expansion terms weigh 1.0
+
 
 _LAYER_SELECTION_PROMPT_TEMPLATE = (
     "Du hilfst dabei, aus einer Liste von Kandidaten-Kartenebenen die am "
@@ -63,9 +70,13 @@ _LAYER_SELECTION_PROMPT_TEMPLATE = (
     "ausschließlich die {official_name} - bevorzuge Ebenen, "
     "die sich auf {city} beziehen, gegenüber gleichnamigen Ebenen zu "
     "anderen Bundesländern oder Regionen (z.B. {neighbouring_regions}). "
-    "Antworte NUR mit der Nummer der am besten "
-    "passenden Ebene. Antworte mit 0, wenn keine der Ebenen wirklich "
-    "passt.\n\n"
+    "Wenn eine Ebene den gesuchten Begriff der Anfrage (oder eine Form "
+    "davon) im Namen trägt und die gesuchten Objekte selbst zeigt (z.B. "
+    "ihre Standorte), wähle diese Ebene, auch wenn sie nicht perfekt passt "
+    "oder es mehrere ähnliche gibt. "
+    "Antworte NUR mit der Nummer der am besten passenden Ebene. Antworte "
+    "nur dann mit 0, wenn keine der Ebenen das Thema der Anfrage "
+    "betrifft.\n\n"
     "Anfrage: {query}\n\n"
     "Kandidaten:\n{candidates}"
 )
@@ -177,21 +188,36 @@ class RealDataServices:
 
         search_terms = [query, *self._expand_query_terms(query)]
 
-        best_by_id: dict[str, LayerMatch] = {}
-        for term in search_terms:
-            for candidate in self.layer_search.search(term, allowed_layer_ids=allowed_layer_ids):
-                existing = best_by_id.get(candidate.layer_id)
-                if existing is None or candidate.confidence > existing.confidence:
-                    best_by_id[candidate.layer_id] = candidate
-
-        if not best_by_id:
+        results_per_term = [self.layer_search.search(t, allowed_layer_ids=allowed_layer_ids) for t in search_terms]
+        candidates = self._fuse_by_rank(results_per_term)
+        if not candidates:
             return None
 
-        candidates = self._dedupe_by_name(best_by_id.values())
-        candidates.sort(key=lambda c: c.confidence, reverse=True)
         candidates = candidates[: self.settings.layer_result_top_k]
 
         return self._select_layer_with_llm(query, candidates)
+
+    @staticmethod
+    def _fuse_by_rank(results_per_term: list[list[LayerMatch]]) -> list[LayerMatch]:
+        """Merge per-term results by weighted reciprocal rank fusion.
+
+        Index 0 is the user's own query and counts double. Layers are
+        identified by name (like ``_dedupe_by_name``); the returned
+        instance is the highest-confidence one seen, unchanged.
+        """
+
+        score: dict[str, float] = {}
+        best: dict[str, LayerMatch] = {}
+        for term_index, results in enumerate(results_per_term):
+            weight = _RRF_USER_QUERY_WEIGHT if term_index == 0 else 1.0
+            ranked = sorted(results, key=lambda c: c.confidence, reverse=True)
+            for rank, candidate in enumerate(RealDataServices._dedupe_by_name(ranked), start=1):
+                key = candidate.name.strip().lower()
+                score[key] = score.get(key, 0.0) + weight / (_RRF_K + rank)
+                if key not in best or candidate.confidence > best[key].confidence:
+                    best[key] = candidate
+
+        return [best[key] for key in sorted(score, key=lambda k: score[k], reverse=True)]
 
     @staticmethod
     def _dedupe_by_name(candidates) -> list[LayerMatch]:
