@@ -41,8 +41,10 @@ from cwym_agent.city_profile import CityProfile
 from cwym_agent.geodata.actions import detect_action
 from cwym_agent.geodata.adapters import build_boundary_source, build_geocoder, build_layer_catalog_source
 from cwym_agent.geodata.filter_agent import FilterAgent
+from cwym_agent.geodata.layer_fields import LayerFieldsService, LayerHint
 from cwym_agent.geodata.layer_search import LayerSearchService
 from cwym_agent.geodata.locations import LocationResolver
+from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import (
     ActionMatch,
@@ -152,6 +154,9 @@ class RealDataServices:
         self.filter_agent = filter_agent or FilterAgent(profile.prompt.area_terms, self.settings, llm=self.llm)
         # File datasets load here, so a broken file stops startup.
         self.tier1 = Tier1Analyzer(self.filter_agent, load_datasets(profile.datasets), profile.name)
+        self.layer_fields = LayerFieldsService(
+            self.settings, self.filter_agent, self.tier1.datasets, self._central_layer
+        )
         self.udp_analysis = udp_analysis or UdpAnalysisClient(profile.extent, self.settings)
 
         # The city itself. A city's address search typically indexes only
@@ -172,6 +177,23 @@ class RealDataServices:
         """
 
         self.layer_search.warm_up()
+
+    def _central_layer(self, layer_id: str) -> LayerMatch | None:
+        """The central catalog's entry for an id (a search double without
+        ``get`` knows none)."""
+
+        get = getattr(self.layer_search, "get", None)
+        return get(layer_id) if callable(get) else None
+
+    def describe_layers(self, layer_ids: list[str], catalog: LayerCatalog | None = None) -> dict[str, LayerHint]:
+        """Field hints of the active layers, for the planning prompt."""
+
+        return self.layer_fields.describe(layer_ids, catalog)
+
+    def prefetch_layer_fields(self, layer: LayerMatch, catalog: LayerCatalog | None = None) -> None:
+        """Warms the field hints of a just-resolved layer."""
+
+        self.layer_fields.prefetch(layer, catalog)
 
     def resolve_locations(self, query: str) -> list[LocationMatch]:
         if query.strip().lower() in self._city_names:

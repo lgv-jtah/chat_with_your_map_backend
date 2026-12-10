@@ -28,3 +28,26 @@ def test_needs_a_source_or_documents():
     with pytest.raises(ValueError):
         LayerSearchService()
 
+
+
+class TestGetById:
+    @staticmethod
+    def _service() -> LayerSearchService:
+        service = LayerSearchService(documents=[])
+        service._by_id = {
+            "8712": {"layer_id": "8712", "layer_name": "Schulen", "typ": "WFS", "url": "https://x", "collection": None}
+        }
+        return service
+
+    def test_known_id_is_a_full_confidence_match_with_service_details(self):
+        match = self._service().get("8712")
+
+        assert (match.layer_id, match.name, match.typ, match.url, match.confidence) == (
+            "8712", "Schulen", "WFS", "https://x", 1.0
+        )
+
+    def test_unknown_id_is_none(self):
+        assert self._service().get("nope") is None
+
+    def test_nothing_is_known_before_warm_up(self):
+        assert LayerSearchService(documents=[]).get("8712") is None

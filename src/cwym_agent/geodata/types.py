@@ -6,7 +6,7 @@ be swapped in behind the same ``AgentExecutorComponent`` without it
 needing to know which implementation is in use.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass
@@ -82,6 +82,21 @@ class LayerMatch:
     feature_ns: str | None = None
     """The WFS feature type's namespace URI, e.g.
     "http://www.deegree.org/de.hh.up" - services.json's ``featureNS``."""
+
+
+def with_details(layer: LayerMatch, other: LayerMatch | None) -> LayerMatch:
+    """Fills the service details a layer is missing (e.g. the WFS feature
+    type) from ``other``'s entry for the same id (the portal's, or the
+    central catalog's)."""
+
+    if other is None:
+        return layer
+    details = {
+        name: getattr(other, name)
+        for name in ("typ", "url", "collection", "feature_type", "feature_ns")
+        if getattr(layer, name) is None and getattr(other, name) is not None
+    }
+    return replace(layer, **details) if details else layer
 
 
 @dataclass

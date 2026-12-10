@@ -519,3 +519,58 @@ class TestImplicitFilter:
         )
 
         assert len(services.apply_filter_calls) == 1
+
+
+class TestLayerFieldPrefetch:
+    catalog = build_inline_catalog([{"id": "8712.1", "name": "Grundschulen", "typ": "WFS", "url": "https://x", "featureType": "s"}])
+
+    class Prefetching(FakeDataServices):
+        def __init__(self, error: Exception | None = None):
+            super().__init__()
+            self.prefetched: list = []
+            self.error = error
+
+        def prefetch_layer_fields(self, layer, catalog=None):
+            self.prefetched.append((layer.layer_id, catalog))
+            if self.error:
+                raise self.error
+
+    def _run(self, services, query: str):
+        return AgentExecutorComponent(data_services=services).run(
+            {"steps": [{"agent_name": "layer_resolver", "args": {"query": query}}]}, layer_catalog=self.catalog
+        )
+
+    def test_prefetch_after_a_central_search_result(self):
+        services = self.Prefetching()
+
+        self._run(services, "Fahrradstationen")
+
+        assert services.prefetched == [("1", self.catalog)]
+
+    def test_prefetch_after_a_portal_name_match(self):
+        services = self.Prefetching()
+
+        self._run(services, "Grundschulen")
+
+        assert services.prefetched == [("8712.1", self.catalog)]
+
+    def test_no_result_means_no_prefetch(self):
+        class NoLayer(self.Prefetching):
+            def resolve_layer(self, query, allowed_layer_ids=None):
+                return None
+
+        services = NoLayer()
+
+        self._run(services, "Nichts")
+
+        assert services.prefetched == []
+
+    def test_data_services_without_prefetch_still_work(self):
+        result = self._run(FakeDataServices(), "Fahrradstationen")
+
+        assert result["execution_log"][0]["result"].layer_id == "1"
+
+    def test_failing_prefetch_does_not_fail_the_turn(self):
+        result = self._run(self.Prefetching(RuntimeError("boom")), "Fahrradstationen")
+
+        assert result["execution_log"][0]["result"].layer_id == "1"

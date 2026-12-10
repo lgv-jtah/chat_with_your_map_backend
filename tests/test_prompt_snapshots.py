@@ -32,6 +32,7 @@ from cwym_agent.geodata.conversation_context import (
     MapStateIn,
 )
 from cwym_agent.geodata.filter_agent import FilterAgent
+from cwym_agent.geodata.layer_fields import FieldHint, LayerHint
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.real_data_services import RealDataServices
 from cwym_agent.geodata.types import ActionMatch, FilterResult, LayerMatch, LocationMatch
@@ -149,6 +150,27 @@ class TestQwen3SystemPrompts:
         assert_snapshot("generate_request", _dump({"messages": recorder.calls[0]["messages"]}))
 
 
+class _FakeLayerFields:
+    """Field hints as the layer fields service would deliver them."""
+
+    def __init__(self, hints: dict[str, LayerHint]):
+        self.hints = hints
+
+    def describe_layers(self, layer_ids, catalog=None):
+        return {i: self.hints[i] for i in layer_ids if i in self.hints}
+
+
+_SCHOOL_HINT = LayerHint(
+    "1732",
+    "Schulen",
+    True,
+    (
+        FieldHint("kapitelbezeichnung", None, ("Grundschulen", "Gymnasien", "Stadtteilschulen"), False),
+        FieldHint("eigentuemer", "Eigentümer", (), False),
+    ),
+)
+
+
 class TestPlanningPrompt:
     def test_follow_up_with_map_state_and_history(self):
         llm = _RecordingLlm()
@@ -157,6 +179,15 @@ class TestPlanningPrompt:
         )
 
         assert_snapshot("planning_follow_up", llm.plan_prompts[0])
+
+    def test_follow_up_with_layer_fields(self):
+        llm = _RecordingLlm()
+        layer_fields = _FakeLayerFields({"1732": _SCHOOL_HINT, "27764": LayerHint("27764", "StadtRAD-Stationen", False)})
+        MasterAgentComponent(_PROFILE, llm=llm, layer_fields=layer_fields).run(
+            "Kannst du mir nur die Gymnasien zeigen?", context=_FOLLOW_UP_CONTEXT, layer_catalog=_CATALOG
+        )
+
+        assert_snapshot("planning_follow_up_fields", llm.plan_prompts[0])
 
 
 class TestResponsePrompts:

@@ -126,6 +126,9 @@ Qwen3Settings` and `cwym_agent.geodata.settings.GeodataSettings`):
 | `CWYM_LAYER_FETCH_RETRIES` | `5` | Retry attempts for the layer catalog fetch (this endpoint is intermittently flaky - some requests time out while others succeed in under a second) |
 | `CWYM_LAYER_FETCH_RETRY_BACKOFF` | `2` | Seconds to wait between layer catalog fetch retries |
 | `CWYM_LAYER_LLM_MAX_TOKENS` | `2048` | Token budget for the layer expansion/disambiguation LLM calls |
+| `CWYM_LAYER_FIELDS_TIMEOUT` | `3.0` | Seconds planning waits for an active layer's field hints (fields and category values shown to the planner) before falling back to the layer name; the fetch continues in the background and fills the cache |
+| `CWYM_LAYER_FIELDS_SAMPLE` | `1000` | Features sampled from an OAF layer to find category values for the planner's field hints; smaller samples can miss values (200 missed "Gymnasien") |
+| `CWYM_LAYER_FIELDS_MAX_LAYERS` | `5` | Max active layers that get field hints; further active layers are listed by name only |
 | `CWYM_ADDRESS_SEARCH_URL` | *(profile: `geocoder.url`)* | Overrides the city profile's address/district search endpoint |
 | `CWYM_AREA_BOUNDARIES_URL` | *(profile: `boundaries.url`)* | Overrides the city profile's official area outlines (OAF), used instead of the address search's bounding rectangles for spatial filters and drawn boundaries |
 | `CWYM_ADDRESS_RESULT_SIZE` | `20` | Candidates fetched per address query (needs enough headroom to find district/county-level hits alongside street matches) |
