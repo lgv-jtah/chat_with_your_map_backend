@@ -126,6 +126,14 @@ class GeodataSettings:
     filter_result_limit: int = field(
         default_factory=lambda: _env_int("CWYM_FILTER_RESULT_LIMIT", 500)
     )
+    # Field hints of active layers for the planner (CHAT-43): how long the
+    # planning waits for them (the fetch keeps running and fills the cache),
+    # how many features an OAF layer is sampled with, and for how many active
+    # layers hints are looked up at all.
+    layer_fields_timeout: float = field(default_factory=lambda: _env_float("CWYM_LAYER_FIELDS_TIMEOUT", 3.0))
+    layer_fields_sample_size: int = field(default_factory=lambda: _env_int("CWYM_LAYER_FIELDS_SAMPLE", 1000))
+    layer_fields_max_layers: int = field(default_factory=lambda: _env_int("CWYM_LAYER_FIELDS_MAX_LAYERS", 5))
+
     # Tier 1 analysis (architecture 14.4): aggregates are computed over
     # all matching features, fetched in pages; above the cap the answer
     # says the data is too large instead of computing on part of it.

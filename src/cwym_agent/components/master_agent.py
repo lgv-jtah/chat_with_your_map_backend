@@ -32,6 +32,7 @@ from cwym_agent.geodata.conversation_context import (
     planning_rules_block,
     render_context_block,
 )
+from cwym_agent.geodata.layer_fields import LayerHint
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.language import LANGUAGE_NAMES
 from cwym_agent.llm.qwen3_client import Qwen3Client
@@ -103,8 +104,13 @@ def plan_request(profile: CityProfile, language: str) -> dict:
 
 @component
 class MasterAgentComponent:
-    def __init__(self, profile: CityProfile, llm: Any | None = None):
+    def __init__(self, profile: CityProfile, llm: Any | None = None, layer_fields: Any | None = None):
+        """:param layer_fields: optional source of field hints for the active
+        layers - anything with ``describe_layers(layer_ids, catalog)``
+        (``RealDataServices``); without it the prompt names the layers only."""
+
         self.llm = llm if llm is not None else Qwen3Client()
+        self._layer_fields = layer_fields
         self.default_language = profile.default_language
         # Same condition under which sub_agent_specs offers udp_analysis.
         self._with_analysis = profile.analysis_agent is not None
@@ -160,7 +166,7 @@ class MasterAgentComponent:
         if context is None:
             return query
 
-        context_block = render_context_block(context, layer_catalog)
+        context_block = render_context_block(context, layer_catalog, self._layer_hints(context, layer_catalog))
         if not context_block:
             # First turn, or a follow-up with genuinely nothing to carry
             # forward - the bare query on purpose: the follow-up rules refer
@@ -169,3 +175,14 @@ class MasterAgentComponent:
             return query
 
         return f'{context_block}\n\n{planning_rules_block(self._with_analysis)}\nNutzeranfrage: "{query}"'
+
+    def _layer_hints(self, context: ConversationContext, layer_catalog: LayerCatalog | None) -> dict[str, LayerHint] | None:
+        active = context.map_state.active_layer_ids
+        describe = getattr(self._layer_fields, "describe_layers", None)
+        if not active or not callable(describe):
+            return None
+        try:
+            return describe(active, layer_catalog)
+        except Exception:
+            logger.warning("master_agent: layer field hints failed, planning without them", exc_info=True)
+            return None

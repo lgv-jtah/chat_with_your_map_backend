@@ -69,7 +69,7 @@ def _run_turn(
     from cwym_agent.components.master_agent import MasterAgentComponent
     from cwym_agent.components.result_aggregator import ResultAggregatorComponent
 
-    master_agent = MasterAgentComponent(services.profile, llm=services.llm)
+    master_agent = MasterAgentComponent(services.profile, llm=services.llm, layer_fields=services)
     agent_executor = AgentExecutorComponent(data_services=services)
     aggregator = ResultAggregatorComponent()
     command_builder = CommandBuilderComponent()
@@ -180,6 +180,22 @@ class TestMT5NewLayerIgnoresContext:
         assert "ACTIVATE_LAYER" in types
         activate_2 = next(cmd for cmd in turn2_commands if cmd["type"] == "ACTIVATE_LAYER")
         assert activate_2["payload"]["layerIds"] != [schulen_layer_id]
+
+
+class TestMT9NegativeNewLayer:
+    """CHAT-43: with field hints in the prompt, a term that is not a value
+    of the active layer ("Bibliotheken" with Schulen active) is still a new
+    layer, not an eager filter."""
+
+    def test_new_layer_follow_up_still_plans_layer_resolver(self, services):
+        _, turn1_commands = _run_turn(services, "Wo finde ich alle Schulen?")
+        activate = next(cmd for cmd in turn1_commands if cmd["type"] == "ACTIVATE_LAYER")
+        schulen_layer_id = activate["payload"]["layerIds"][0]
+
+        context = ConversationContext(map_state=MapStateIn(active_layer_ids=[schulen_layer_id]), history=[])
+        execution_log, _ = _run_turn(services, "und jetzt die Bibliotheken", context)
+
+        assert "layer_resolver" in _agent_names(execution_log)
 
 
 class TestMT8ClearFilter:

@@ -10,7 +10,7 @@ provided.
 
 import logging
 import time
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, is_dataclass
 from haystack import component
 
 from cwym_agent import observability
@@ -19,7 +19,7 @@ from cwym_agent.geodata.analysis import OPERATIONS
 from cwym_agent.geodata.conversation_context import ConversationContext
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.interfaces import DataServices
-from cwym_agent.geodata.types import FilterCondition, LayerMatch
+from cwym_agent.geodata.types import FilterCondition, LayerMatch, with_details
 
 logger = logging.getLogger(__name__)
 
@@ -118,20 +118,6 @@ def _dependencies_first(steps: list[dict]) -> list[dict]:
     return ordered
 
 
-def _with_portal_details(layer: LayerMatch, portal_layer: LayerMatch | None) -> LayerMatch:
-    """Fills the service details a layer is missing (e.g. the WFS feature
-    type) from the portal's own entry for the same id."""
-
-    if portal_layer is None:
-        return layer
-    details = {
-        name: getattr(portal_layer, name)
-        for name in ("typ", "url", "collection", "feature_type", "feature_ns")
-        if getattr(layer, name) is None and getattr(portal_layer, name) is not None
-    }
-    return replace(layer, **details) if details else layer
-
-
 @component
 class AgentExecutorComponent:
     def __init__(self, data_services: DataServices):
@@ -216,7 +202,7 @@ class AgentExecutorComponent:
             return None
 
         if layer_catalog is not None:
-            layer = _with_portal_details(layer, layer_catalog.get(layer.layer_id))
+            layer = with_details(layer, layer_catalog.get(layer.layer_id))
         filterable = (layer.typ == "OAF" and layer.collection and layer.url) or (
             layer.typ == "WFS" and layer.feature_type and layer.url
         )
@@ -243,6 +229,19 @@ class AgentExecutorComponent:
         )
         return result
 
+    def _prefetch_layer_fields(self, layer: LayerMatch | None, layer_catalog: LayerCatalog | None) -> None:
+        """Warms the field hints of a freshly resolved layer, so the
+        planner sees them if the user's next message is a follow-up on it.
+        Best effort: optional on the data services, never fails the turn."""
+
+        prefetch = getattr(self.data_services, "prefetch_layer_fields", None)
+        if layer is None or not callable(prefetch):
+            return
+        try:
+            prefetch(layer, layer_catalog)
+        except Exception:
+            logger.warning("agent_executor: layer field prefetch failed for %s", layer.layer_id, exc_info=True)
+
     def _run_sub_agent(
         self,
         agent_name: str,
@@ -264,8 +263,11 @@ class AgentExecutorComponent:
             portal_match = layer_catalog.match_name(query) if layer_catalog is not None else None
             if portal_match is not None:
                 logger.info("agent_executor: %r matched portal layer %s by name", query, portal_match.layer_id)
+                self._prefetch_layer_fields(portal_match, layer_catalog)
                 return portal_match
-            return self.data_services.resolve_layer(query, allowed_layer_ids=allowed_layer_ids)
+            layer = self.data_services.resolve_layer(query, allowed_layer_ids=allowed_layer_ids)
+            self._prefetch_layer_fields(layer, layer_catalog)
+            return layer
         if agent_name == "action_detector":
             action = self.data_services.detect_action(query)
             # The planner already sees active layer names+ids in its own
@@ -306,7 +308,7 @@ class AgentExecutorComponent:
         # The central search knows a layer's service type/URL but not a
         # WFS feature type - the portal's own layer list does.
         if layer is not None and layer_catalog is not None:
-            layer = _with_portal_details(layer, layer_catalog.get(layer.layer_id))
+            layer = with_details(layer, layer_catalog.get(layer.layer_id))
 
         locations = results_by_agent.get("location_extractor") or []
         location = locations[0] if locations else None

@@ -8,6 +8,7 @@ import pytest
 from cwym_agent.city_profile import load_profile
 from cwym_agent.components.master_agent import MasterAgentComponent, plan_request
 from cwym_agent.geodata.conversation_context import ConversationContext, MapStateIn
+from cwym_agent.geodata.layer_fields import FieldHint, LayerHint
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.types import LayerMatch
 
@@ -166,3 +167,64 @@ class TestMissingAnalysisStep:
         )
         steps = _planned([_LAYER], query, context=context)
         assert steps[-1]["args"]["query"] == query
+
+
+class _Hints:
+    def __init__(self, result=None, error: Exception | None = None):
+        self.calls: list = []
+        self.result = result
+        self.error = error
+
+    def describe_layers(self, layer_ids, catalog=None):
+        self.calls.append((list(layer_ids), catalog))
+        if self.error:
+            raise self.error
+        return self.result
+
+
+class TestLayerFieldHints:
+    context = ConversationContext(map_state=MapStateIn(active_layer_ids=["1732", "99"]), history=[])
+    catalog = LayerCatalog({"1732": LayerMatch("Schulen", "1732", 1.0), "99": LayerMatch("Karte", "99", 1.0)})
+
+    def test_hints_for_the_active_layers_reach_the_prompt(self):
+        llm, hints = _RecordingLlm(), _Hints(
+            {
+                "1732": LayerHint("1732", "Schulen", True, (FieldHint("art", None, ("Gymnasien", "Grundschulen"), False),)),
+                "99": LayerHint("99", "Karte", False),
+            }
+        )
+
+        MasterAgentComponent(_PROFILE, llm=llm, layer_fields=hints).run(
+            "nur die Gymnasien", context=self.context, layer_catalog=self.catalog
+        )
+
+        assert hints.calls == [(["1732", "99"], self.catalog)]
+        assert '- Schulen (ID 1732) - filterbar; Felder: art ("Gymnasien", "Grundschulen")' in llm.prompts[0]
+        assert "- Karte (ID 99) - nicht filterbar" in llm.prompts[0]
+
+    def test_failing_hint_source_falls_back_to_names_only(self):
+        llm = _RecordingLlm()
+
+        MasterAgentComponent(_PROFILE, llm=llm, layer_fields=_Hints(error=RuntimeError("boom"))).run(
+            "nur die Gymnasien", context=self.context, layer_catalog=self.catalog
+        )
+
+        assert "- Schulen (ID 1732)\n- Karte (ID 99)" in llm.prompts[0]
+
+    def test_no_hint_source_leaves_the_prompt_unchanged(self):
+        with_none, with_source = _RecordingLlm(), _RecordingLlm()
+
+        MasterAgentComponent(_PROFILE, llm=with_none).run("q", context=self.context, layer_catalog=self.catalog)
+        MasterAgentComponent(_PROFILE, llm=with_source, layer_fields=_Hints({})).run(
+            "q", context=self.context, layer_catalog=self.catalog
+        )
+
+        assert with_none.prompts == with_source.prompts
+
+    def test_no_active_layers_does_not_ask_for_hints(self):
+        hints = _Hints({})
+        context = ConversationContext(map_state=MapStateIn(), history=[("user", "hi")])
+
+        MasterAgentComponent(_PROFILE, llm=_RecordingLlm(), layer_fields=hints).run("q", context=context)
+
+        assert hints.calls == []

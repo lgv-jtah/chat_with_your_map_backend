@@ -44,6 +44,18 @@ def _layer_id_filter(allowed_layer_ids: Collection[str] | None) -> dict | None:
     return {"field": "meta.layer_id", "operator": "in", "value": [str(i) for i in allowed_layer_ids]}
 
 
+def _match_from_meta(meta: dict, confidence: float) -> LayerMatch:
+    return LayerMatch(
+        name=meta.get("layer_name", "Unbekannte Ebene"),
+        layer_id=meta.get("layer_id", ""),
+        confidence=confidence,
+        description=meta.get("short_description", ""),
+        typ=meta.get("typ"),
+        url=meta.get("url"),
+        collection=meta.get("collection"),
+    )
+
+
 class LayerSearchService:
     """Hybrid BM25 + semantic search over a city's map layer catalog."""
 
@@ -66,6 +78,7 @@ class LayerSearchService:
         self.settings = settings or GeodataSettings()
         self._preloaded_documents = documents
         self._pipeline: Pipeline | None = None
+        self._by_id: dict[str, dict] = {}
 
     def warm_up(self) -> None:
         """Fetch the layer catalog, embed it, and build the search pipeline.
@@ -88,6 +101,8 @@ class LayerSearchService:
             len(documents),
             self.settings.layer_embed_model,
         )
+
+        self._by_id = {d.meta["layer_id"]: d.meta for d in documents if d.meta.get("layer_id")}
 
         document_store = InMemoryDocumentStore(embedding_similarity_function="cosine")
 
@@ -163,18 +178,15 @@ class LayerSearchService:
         )
         documents = result.get("ranker", {}).get("documents", [])
 
-        return [
-            LayerMatch(
-                name=doc.meta.get("layer_name", "Unbekannte Ebene"),
-                layer_id=doc.meta.get("layer_id", ""),
-                confidence=doc.score if doc.score is not None else 0.0,
-                description=doc.meta.get("short_description", ""),
-                typ=doc.meta.get("typ"),
-                url=doc.meta.get("url"),
-                collection=doc.meta.get("collection"),
-            )
-            for doc in documents
-        ]
+        return [_match_from_meta(doc.meta, doc.score if doc.score is not None else 0.0) for doc in documents]
+
+    def get(self, layer_id: str) -> LayerMatch | None:
+        """The indexed layer with this id (no search), or None - for the
+        service details of an active layer the portal catalog doesn't
+        carry. Only known after ``warm_up``."""
+
+        meta = self._by_id.get(layer_id)
+        return _match_from_meta(meta, 1.0) if meta is not None else None
 
     def resolve_layer(self, query: str) -> LayerMatch | None:
         """Return the single best-matching layer for ``query``, if any."""

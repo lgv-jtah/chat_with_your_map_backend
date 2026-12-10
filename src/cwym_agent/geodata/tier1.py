@@ -155,7 +155,7 @@ class Tier1Analyzer:
         fa = self.filter_agent
         source = config.source
         if isinstance(source, FileSourceConfig):
-            return FileSource(dataset.features or [], attributes), _values(dataset.features or [], attributes)
+            return FileSource(dataset.features or [], attributes), category_values(dataset.features or [], attributes)
         if isinstance(source, OafSourceConfig):
             queryables = fa.queryables_cache.get(source.url.rstrip("/"), source.collection)
             if queryables is None:
@@ -271,7 +271,7 @@ class Tier1Analyzer:
         return replace(answer, features=features[:limit], features_truncated=len(features) > limit)
 
 
-def _values(features: list[dict], attributes: dict[str, AttributeConfig]) -> dict[str, list[str]]:
+def category_values(features: list[dict], attributes: dict[str, AttributeConfig]) -> dict[str, list[str]]:
     """Known values of category attributes (a few, for the prompt)."""
 
     values: dict[str, list[str]] = {}
