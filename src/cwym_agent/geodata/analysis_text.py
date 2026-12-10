@@ -26,6 +26,9 @@ _T = {
         "other_bucket": "Sonstige",
         "count_layer": "„{layer}“: {n} Treffer{where}{cond}.",
         "count": "{n} {thing}{where}{cond}.",
+        "filter": "{n} {thing}{where}{cond} – auf der Karte hervorgehoben.",
+        "filter_none": "Keine {thing}{where}{cond} gefunden.",
+        "filter_shown": " (davon {shown} angezeigt)",
         "distribution": "{attr} bei {n} {thing}{where}{cond}:",
         "top_number_desc": "Die {k} {thing} mit dem höchsten Wert für {attr}{where}{cond}:",
         "top_number_asc": "Die {k} {thing} mit dem niedrigsten Wert für {attr}{where}{cond}:",
@@ -70,6 +73,9 @@ _T = {
         "other_bucket": "other",
         "count_layer": "“{layer}”: {n} matches{where}{cond}.",
         "count": "{n} {thing}{where}{cond}.",
+        "filter": "{n} {thing}{where}{cond} – highlighted on the map.",
+        "filter_none": "No {thing}{where}{cond} found.",
+        "filter_shown": " ({shown} shown)",
         "distribution": "{attr} for {n} {thing}{where}{cond}:",
         "top_number_desc": "The {k} {thing} with the highest {attr}{where}{cond}:",
         "top_number_asc": "The {k} {thing} with the lowest {attr}{where}{cond}:",
@@ -148,6 +154,13 @@ def render(answer: DatasetAnswer, language: str) -> str:
 
     computed: Computed = answer.computed
     operation = answer.operation
+    if answer.as_filter:
+        if computed.total == 0:
+            return t["filter_none"].format(**ctx.base())
+        text = t["filter"].format(**ctx.base(), n=computed.total)
+        if answer.features_truncated:
+            text += t["filter_shown"].format(shown=len(answer.features))
+        return text
     if operation == "count":
         key = "count" if answer.dataset_label else "count_layer"
         return t[key].format(**ctx.base(), n=computed.total)

@@ -234,3 +234,5 @@ class DatasetAnswer:
     cap: int | None = None
     place: str | None = None
     """no_area: the place without an outline."""
+    as_filter: bool = False
+    """A plain filter on a dataset layer (CHAT-44): sent as APPLY_FILTER and keeps the layer visible."""

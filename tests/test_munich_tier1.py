@@ -265,3 +265,106 @@ class TestOperations:
         assert answer.status == "service_error"
         assert render(answer, "de").startswith("Die Daten konnten gerade nicht vollständig abgerufen werden")
         assert not re.search(r"\d", render(answer, "de"))
+
+
+def _filter(reply, settings=None, location=None, describe_status=200, layer=BUILDINGS, mode="replace", prior=None):
+    analyzer, server = _setup(reply, settings, describe_status)
+    return analyzer.filter_dataset("q", layer, location, mode, prior), server
+
+
+def _cond(field, operator, value):
+    return {"field": field, "operator": operator, "value": value}
+
+
+class TestPlainFilter:
+    """CHAT-44: "Zeige nur die Gebäude von Münchner Wohnen"."""
+
+    def test_owner_filter_keeps_the_matching_buildings(self):
+        answer, server = _filter({"conditions": [_cond("eigentuemer", "eq", "Münchner Wohnen")]})
+
+        assert answer.status == "ok" and answer.as_filter and answer.operation == "count"
+        assert answer.computed.total == 15 and len(answer.features) == 15
+        assert {f["properties"]["eigentuemer"] for f in answer.features} == {"Münchner Wohnen"}
+        assert answer.layer_id == "gsm:ascend_gebaeude_gfi"
+        assert "<fes:ValueReference>eigentuemer</fes:ValueReference>" in server.feature_requests[-1]
+        assert render(answer, "de") == "15 Gebäude mit Eigentümer = Münchner Wohnen – auf der Karte hervorgehoben."
+
+    def test_ordinal_range_is_filtered_locally(self):
+        answer, server = _filter({"conditions": [_cond("energieeffizienzklasse", "gt", "E")]})
+
+        expected = [f for f in FEATURES if f["properties"].get("energieeffizienzklasse") in ("F", "G", "H")]
+        assert answer.computed.total == len(expected) == 7
+        assert all("energieeffizienzklasse" not in body for body in server.bodies)
+
+    def test_condition_reaches_the_server(self):
+        answer, server = _filter({"conditions": [_cond("gebäudezustand", "eq", "Abgerissen")]})
+
+        assert "<fes:ValueReference>gebäudezustand</fes:ValueReference>" in server.feature_requests[-1]
+        assert answer.computed.total == 1
+
+    def test_area_drops_buildings_outside(self):
+        reply = {"conditions": [_cond("eigentuemer", "eq", "Münchner Wohnen")]}
+        everywhere, _ = _filter(reply, location=HARTHOF)
+        school, _ = _filter(reply, location=SCHOOL_BLOCK)
+
+        assert everywhere.computed.total == 15
+        assert school.computed.total < 15
+        assert school.area_name == "Schulblock"
+
+    def test_refine_keeps_prior_conditions_on_other_fields(self):
+        from cwym_agent.geodata.types import FilterCondition
+
+        prior = [FilterCondition("eigentuemer", "eq", "Münchner Wohnen")]
+        answer, _ = _filter({"conditions": [_cond("energieeffizienzklasse", "eq", "H")]}, mode="refine", prior=prior)
+
+        assert [c.field for c in answer.conditions] == ["eigentuemer", "energieeffizienzklasse"]
+        assert all(
+            f["properties"]["eigentuemer"] == "Münchner Wohnen" and f["properties"]["energieeffizienzklasse"] == "H"
+            for f in answer.features
+        )
+
+    def test_refine_replaces_a_condition_on_the_same_field(self):
+        from cwym_agent.geodata.types import FilterCondition
+
+        prior = [FilterCondition("eigentuemer", "eq", "Münchner Wohnen")]
+        answer, _ = _filter({"conditions": [_cond("eigentuemer", "eq", "LHM")]}, mode="refine", prior=prior)
+
+        assert [(c.field, c.value) for c in answer.conditions] == [("eigentuemer", "LHM")]
+        assert answer.computed.total == 9
+
+    def test_refine_drops_prior_conditions_on_undeclared_fields(self):
+        from cwym_agent.geodata.types import FilterCondition
+
+        prior = [FilterCondition("unbekannt", "eq", "x")]
+        answer, _ = _filter({"conditions": [_cond("eigentuemer", "eq", "LHM")]}, mode="refine", prior=prior)
+
+        assert [c.field for c in answer.conditions] == ["eigentuemer"]
+
+    def test_no_match_is_an_ok_answer_with_zero(self):
+        answer, _ = _filter({"conditions": [_cond("eigentuemer", "eq", "Gibt es nicht")]})
+
+        assert answer.status == "ok" and answer.computed.total == 0 and answer.features == []
+        assert render(answer, "de") == "Keine Gebäude mit Eigentümer = Gibt es nicht gefunden."
+
+    def test_too_many_is_reported(self):
+        answer, _ = _filter({"conditions": []}, settings=GeodataSettings(analysis_max_features=10), location=HARTHOF)
+
+        assert answer.status == "too_many" and answer.as_filter
+
+    def test_schema_service_failing_is_admitted(self):
+        answer, _ = _filter({"conditions": [_cond("eigentuemer", "eq", "LHM")]}, describe_status=500)
+
+        assert answer.status == "service_error"
+
+    def test_nothing_to_filter_by_is_none(self):
+        answer, _ = _filter({"conditions": []})
+
+        assert answer is None
+
+    def test_display_layer_finds_the_dataset(self):
+        layer = LayerMatch("Energieeffizienzklasse", "gsm:ascend_baugruppen_energieeffizienzklasse", 0.9)
+
+        answer, _ = _filter({"conditions": [_cond("energieeffizienzklasse", "eq", "H")]}, layer=layer)
+
+        assert answer.computed.total == 5
+        assert answer.layer_id == "gsm:ascend_baugruppen_energieeffizienzklasse"

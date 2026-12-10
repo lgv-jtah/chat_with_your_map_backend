@@ -87,7 +87,10 @@ class DataServices(Protocol):
         location: LocationMatch | None = None,
         mode: str = "replace",
         prior_conditions: list | None = None,
-    ) -> FilterResult | None: ...
+    ) -> FilterResult | DatasetAnswer | None:
+        """A filter overlay; a declared dataset's layer answers with a
+        tier 1 ``DatasetAnswer`` (``as_filter``) instead (CHAT-44)."""
+        ...
 
     def analyze_dataset(
         self, query: str, operation: str, layer: LayerMatch | None, location: LocationMatch | None = None

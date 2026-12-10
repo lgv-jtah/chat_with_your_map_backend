@@ -122,15 +122,9 @@ class Tier1Analyzer:
         if layer is not None:
             answer.layer_id, answer.layer_name = layer.layer_id, layer.name
 
-        boundary = None
-        if location is not None:
-            if location.boundary:
-                boundary = location.boundary
-                answer.area_name, answer.area_kind = location.name, location.kind
-            elif location.name.strip().lower() != self.city_name.strip().lower():
-                # Counting the whole city for "in der Mönckebergstraße"
-                # would be a wrong answer to the question asked.
-                return replace(answer, status="no_area", place=location.name)
+        boundary, failed = self._boundary(location, answer)
+        if failed is not None:
+            return failed
 
         dataset = self._dataset_for(layer)
         if dataset is not None:
@@ -141,7 +135,77 @@ class Tier1Analyzer:
             return replace(answer, status="needs_dataset")
         return self._count_layer(query, layer, boundary, answer)
 
+    def filter_dataset(
+        self,
+        query: str,
+        layer: LayerMatch | None,
+        location: LocationMatch | None,
+        mode: str = "replace",
+        prior_conditions: list[FilterCondition] | None = None,
+    ) -> DatasetAnswer | None:
+        """A plain filter on a layer of a declared dataset (CHAT-44): the
+        count steps, keeping the matching features for the map. None when
+        the layer is no dataset layer or there is nothing to filter by."""
+
+        dataset = self.dataset_for_layer(layer)
+        if layer is None or dataset is None:
+            return None
+        answer = DatasetAnswer(
+            operation="count", status="ok", as_filter=True, cap=self.settings.analysis_max_features,
+            layer_id=layer.layer_id, layer_name=layer.name,
+        )
+        boundary, failed = self._boundary(location, answer)
+        if failed is not None:
+            return failed
+
+        config = dataset.config
+        answer.dataset_label = dict(config.label)
+        answer.dataset_key = dataset.key
+        answer.labels = {name: dict(a.label) for name, a in config.attributes.items()}
+        answer.item_field = config.lookup_field or config.id_field
+        answer.show_fields = list(config.attributes)
+
+        source, values = self._dataset_source(dataset)
+        if source is None:
+            return replace(answer, status="service_error")
+
+        conditions = self._extract_spec(query, "count", config, values).conditions
+        if mode == "refine" and prior_conditions:
+            known = set(config.attributes) | {config.lookup_field} - {None}
+            kept = [c for c in prior_conditions if c.field in known]
+            conditions = FilterAgent._merge_conditions(kept, conditions)
+        if not conditions and boundary is None:
+            return None
+
+        data = source.fetch(conditions, boundary, need_features=True)
+        if not data.complete:
+            return replace(answer, status=data.reason or "service_error")
+        features = data.features or []
+        computed = analysis.Computed("count", total=len(features))
+        return self._with_features(replace(answer, conditions=conditions, computed=computed), features)
+
+    def _boundary(self, location: LocationMatch | None, answer: DatasetAnswer) -> tuple[dict | None, DatasetAnswer | None]:
+        """The area to restrict to, or the finished "no_area" answer."""
+
+        if location is None:
+            return None, None
+        if location.boundary:
+            answer.area_name, answer.area_kind = location.name, location.kind
+            return location.boundary, None
+        if location.name.strip().lower() != self.city_name.strip().lower():
+            # Counting the whole city for "in der Mönckebergstraße"
+            # would be a wrong answer to the question asked.
+            return None, replace(answer, status="no_area", place=location.name)
+        return None, None
+
     # --- which data ------------------------------------------------------------
+
+    def dataset_for_layer(self, layer: LayerMatch | None) -> LoadedDataset | None:
+        """The declared dataset a layer shows (no single-dataset fallback)."""
+
+        if layer is None:
+            return None
+        return next((d for d in self.datasets.values() if layer.layer_id in d.config.layer_ids), None)
 
     def _dataset_for(self, layer: LayerMatch | None) -> LoadedDataset | None:
         if layer is not None:

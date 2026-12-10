@@ -332,7 +332,7 @@ class RealDataServices:
         location: LocationMatch | None = None,
         mode: str = "replace",
         prior_conditions: list | None = None,
-    ) -> FilterResult | None:
+    ) -> FilterResult | DatasetAnswer | None:
         """:param layer: the layer to filter - from this turn's
         layer_resolver call, or (a conversation-context follow-up
         naming an already-active layer) looked up in the portal's
@@ -345,8 +345,13 @@ class RealDataServices:
         10.6); "replace" (default) starts from a clean slate.
         :param prior_conditions: the target layer's previously-applied
         conditions, from the map state's filters - only consulted when
-        mode="refine"."""
+        mode="refine".
 
+        A layer of a declared dataset is filtered by tier 1 (CHAT-44) and
+        answered with a DatasetAnswer flagged ``as_filter``."""
+
+        if self.tier1.dataset_for_layer(layer) is not None:
+            return self.tier1.filter_dataset(query, layer, location, mode, prior_conditions)
         return self.filter_agent.filter(query, layer, location, mode=mode, prior_conditions=prior_conditions)
 
     def analyze_dataset(
