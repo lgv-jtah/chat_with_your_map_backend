@@ -66,14 +66,16 @@ import logging
 import re
 import uuid
 from collections.abc import Sequence
+from typing import Any
 
 from haystack import component
 from shapely.geometry import shape
 
 from cwym_agent.bridge import AGUIEventBridge
 from cwym_agent.geodata import analysis_text
+from cwym_agent.geodata.actions import detect_action
 from cwym_agent.geodata.conversation_context import ConversationContext
-from cwym_agent.geodata.types import FilterResult
+from cwym_agent.geodata.types import ActionMatch, FilterResult
 from cwym_agent.map_commands import (
     LEGACY_COMMAND_TYPES,
     ActivateLayerCommand,
@@ -112,6 +114,29 @@ logger = logging.getLogger(__name__)
 # commands. "Öffne" and "Filter" get their own handling below (OPEN_TOOL,
 # APPLY_FILTER respectively).
 _ACTIONABLE_TYPES = {"Zeigen", "Navigieren"}
+
+# Only guards the fallback; real hide/clear requests still need the
+# planner's action_detector arguments.
+_HIDE_OR_CLEAR = re.compile(
+    r"\b(blende\b.*\baus\b|ausblend|versteck|entfern|nicht mehr|ohne\b|wieder alle"
+    r"|hide|remove|turn off|switch off|clear|no longer"
+    r"|schalte\b.*\baus\b|ausschalt|deaktivier|disable|deactivate|\boff\b)"
+)
+
+
+def _fallback_action(aggregated: dict[str, Any]) -> ActionMatch | None:
+    """action_detector wasn't planned (CHAT-33): a resolved layer is on
+    its own enough to act on - detect the action from the user's own
+    query, as action_detector would have. Never for hide/clear wording:
+    without the planner's deactivate/clear ids that would switch the
+    layer *on*."""
+    if not aggregated.get("layer"):
+        return None
+    query = (aggregated.get("query") or "").lower()
+    if _HIDE_OR_CLEAR.search(query):
+        return None
+    return detect_action(query)
+
 
 # Keyword -> OPEN_TOOL toolName, mirroring the keyword-matching style
 # already used by action_detector (geodata/real_data_services.py). Not a
@@ -255,7 +280,13 @@ class CommandBuilderComponent:
 
         action = aggregated.get("action")
         if action is None:
-            return []
+            action = _fallback_action(aggregated)
+            if action is None:
+                return []
+            logger.info(
+                "command_builder: no action_detector step - using %r for the resolved layer",
+                action.action_type,
+            )
 
         commands, restored_layer_ids = self._build_clear_filter_commands(action, context)
 

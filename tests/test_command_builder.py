@@ -1,6 +1,8 @@
 """Unit tests for ``CommandBuilderComponent._build_commands``."""
 
-from cwym_agent.components.command_builder import CommandBuilderComponent
+import pytest
+
+from cwym_agent.components.command_builder import CommandBuilderComponent, apply_exclusive_groups
 from cwym_agent.geodata.conversation_context import ConversationContext, FilterStateIn, MapStateIn
 from cwym_agent.geodata.types import (
     ActionMatch,
@@ -570,3 +572,87 @@ class TestExclusiveLayerGroups:
 
         assert [c["type"] for c in commands] == ["DEACTIVATE_LAYER", "ACTIVATE_LAYER"]
         assert commands[0]["payload"]["layerIds"] == ["eigentuemer", "energie"]
+
+
+class TestFallbackAction:
+    """CHAT-33: a resolved layer without an action_detector step is shown."""
+
+    @staticmethod
+    def _types(aggregated: dict) -> list[str]:
+        return [cmd["type"] for cmd in builder._build_commands(aggregated)]
+
+    def test_resolved_layer_is_activated(self):
+        aggregated = _aggregated(None, layer=_LAYER, query="Zeige die Energieeffizienzklasse")
+
+        commands = builder._build_commands(aggregated)
+
+        assert [cmd["type"] for cmd in commands] == ["ACTIVATE_LAYER"]
+        assert commands[0]["payload"]["layerIds"] == [_LAYER.layer_id]
+
+    def test_english_query(self):
+        assert self._types(_aggregated(None, layer=_LAYER, query="Where can I find all schools?")) == [
+            "ACTIVATE_LAYER"
+        ]
+
+    def test_location_adds_boundary_and_navigation(self):
+        aggregated = _aggregated(
+            None, layer=_LAYER, locations=[_DISTRICT_LOCATION], query="Wo finde ich Schulen in Altona?"
+        )
+
+        assert self._types(aggregated)[:3] == ["ACTIVATE_LAYER", "DRAW_BOUNDARY", "NAVIGATE_TO_LOCATION"]
+
+    def test_hide_and_clear_wording_never_activates(self):
+        for query in (
+            "Blende die Schulen aus",
+            "zeig wieder alle",
+            "hide the schools",
+            "Schalte die Schulen aus",
+            "Schulen ausschalten",
+            "Deaktiviere die Schulen",
+            "disable the schools",
+            "deactivate the schools",
+            "turn the schools off",
+        ):
+            assert self._types(_aggregated(None, layer=_LAYER, query=query)) == [], query
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "Zeige die Schulen",
+            "Wo finde ich alle Schulen?",
+            "Schalte die Schulen ein",
+            "Show the schools",
+            "Turn on the schools",
+        ],
+    )
+    def test_show_wording_passes_the_guard(self, query):
+        assert self._types(_aggregated(None, layer=_LAYER, query=query)) == ["ACTIVATE_LAYER"]
+
+    def test_no_layer_builds_nothing(self):
+        assert self._types(_aggregated(None, query="Zeige mir was")) == []
+
+    def test_ambiguous_location_still_wins(self):
+        hoheluft = LocationMatch(
+            name="Hoheluft-Ost", latitude=53.58, longitude=9.97, confidence=0.6,
+            boundary=_WANDSBEK_BOUNDARY, extent=_WANDSBEK_EXTENT, kind="stadtteil", alternatives=["Hoheluft-West"],
+        )
+        aggregated = {
+            **_aggregated(None, layer=_LAYER, locations=[hoheluft], query="Zeige Schulen"),
+            "ambiguous_location": hoheluft,
+        }
+
+        assert builder._build_commands(aggregated) == []
+
+    def test_analysis_result_still_wins(self):
+        analysis = AnalysisResult(answer="a", layers=[_result_layer("stations", "result", (9.93, 53.55, 9.95, 53.56))])
+        aggregated = {**_aggregated(None, layer=_LAYER, query="Zeige Schulen"), "analysis_result": analysis}
+
+        assert self._types(aggregated) == ["CLEAR_RESULT_LAYERS", "ADD_RESULT_LAYER", "ZOOM_TO_EXTENT"]
+
+    def test_exclusive_group_sibling_is_deactivated(self):
+        grouped = CommandBuilderComponent(exclusive_layer_groups=[[_LAYER.layer_id, "sibling"]])
+        commands = grouped._build_commands(_aggregated(None, layer=_LAYER, query="Zeige die Karte"))
+        commands = apply_exclusive_groups(commands, grouped.exclusive_layer_groups)
+
+        assert [cmd["type"] for cmd in commands] == ["DEACTIVATE_LAYER", "ACTIVATE_LAYER"]
+        assert commands[0]["payload"]["layerIds"] == ["sibling"]
