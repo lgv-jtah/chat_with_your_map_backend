@@ -211,3 +211,43 @@ class TestPlainLayer:
         wms = LayerMatch("Luftbild", "1", 0.9, typ="WMS")
 
         assert _analyzer(profile, "[]").analyze("Wie viele?", "count", wms).status == "not_filterable"
+
+
+class TestFilterDataset:
+    def test_returns_the_matching_features(self, profile):
+        reply = {"conditions": [{"field": "eigentuemer", "operator": "eq", "value": "Wohnbau"}]}
+        analyzer = _analyzer(profile, reply)
+
+        answer = analyzer.filter_dataset("nur Wohnbau", BUILDINGS_LAYER, None)
+
+        assert answer.as_filter and answer.status == "ok" and answer.computed.total == 7
+        assert {f["properties"]["eigentuemer"] for f in answer.features} == {"Wohnbau"}
+
+    def test_undeclared_layer_is_none(self, profile):
+        analyzer = _analyzer(profile, {"conditions": []})
+
+        assert analyzer.filter_dataset("q", LayerMatch("Schulen", "1732", 0.9), None) is None
+
+
+class TestFilterText:
+    @pytest.mark.parametrize(
+        "total, shown, truncated, de, en",
+        [
+            (3, 3, False, "3 Gebäude mit Eigentümer = Wohnbau – auf der Karte hervorgehoben.", "3 buildings with owner = Wohnbau – highlighted on the map."),
+            (0, 0, False, "Keine Gebäude mit Eigentümer = Wohnbau gefunden.", "No buildings with owner = Wohnbau found."),
+            (9, 2, True, "9 Gebäude mit Eigentümer = Wohnbau – auf der Karte hervorgehoben. (davon 2 angezeigt)", "9 buildings with owner = Wohnbau – highlighted on the map. (2 shown)"),
+        ],
+    )
+    def test_templates(self, profile, total, shown, truncated, de, en):
+        from cwym_agent.geodata import analysis
+        from cwym_agent.geodata.types import DatasetAnswer, FilterCondition
+
+        answer = DatasetAnswer(
+            operation="count", status="ok", as_filter=True, dataset_label={"de": "Gebäude", "en": "buildings"},
+            labels={"eigentuemer": {"de": "Eigentümer", "en": "owner"}},
+            conditions=[FilterCondition("eigentuemer", "eq", "Wohnbau")],
+            computed=analysis.Computed("count", total=total), features=[{}] * shown, features_truncated=truncated,
+        )
+
+        assert render(answer, "de") == de
+        assert render(answer, "en") == en

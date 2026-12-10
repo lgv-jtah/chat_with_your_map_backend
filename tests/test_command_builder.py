@@ -7,6 +7,7 @@ from cwym_agent.geodata.conversation_context import ConversationContext, FilterS
 from cwym_agent.geodata.types import (
     ActionMatch,
     AnalysisResult,
+    DatasetAnswer,
     FilterCondition,
     FilterResult,
     LayerMatch,
@@ -656,3 +657,71 @@ class TestFallbackAction:
 
         assert [cmd["type"] for cmd in commands] == ["DEACTIVATE_LAYER", "ACTIVATE_LAYER"]
         assert commands[0]["payload"]["layerIds"] == ["sibling"]
+
+
+_BUILDINGS_ID = "gsm:ascend_gebaeude_gfi"
+_BAUGRUPPEN_ID = "gsm:ascend_baugruppen_energieeffizienzklasse"
+_POLYGON = {"type": "Polygon", "coordinates": [[[11.5, 48.2], [11.6, 48.2], [11.6, 48.3], [11.5, 48.3], [11.5, 48.2]]]}
+
+
+def _filter_answer(n_features=2, status="ok", layer_id=_BUILDINGS_ID, **kwargs) -> dict:
+    from cwym_agent.geodata import analysis
+
+    features = [{"type": "Feature", "geometry": _POLYGON, "properties": {}} for _ in range(n_features)]
+    answer = DatasetAnswer(
+        operation="count", status=status, as_filter=True, layer_id=layer_id, features=features,
+        conditions=[FilterCondition("eigentuemer", "eq", "Münchner Wohnen")],
+        computed=analysis.Computed("count", total=n_features), **kwargs,
+    )
+    return {**_aggregated(None), "dataset_answer": answer}
+
+
+def _active(*layer_ids: str) -> ConversationContext:
+    return ConversationContext(map_state=MapStateIn(active_layer_ids=list(layer_ids)), history=[])
+
+
+class TestDatasetFilterCommands:
+    """CHAT-44: a plain filter on a dataset layer."""
+
+    def test_apply_filter_keeps_the_active_layer_and_zooms(self):
+        commands = builder._build_commands(_filter_answer(), _active(_BUILDINGS_ID), frozenset({"HIGHLIGHT_FEATURES"}))
+
+        assert [c["type"] for c in commands] == ["APPLY_FILTER", "ZOOM_TO_EXTENT"]
+        payload = commands[0]["payload"]
+        assert payload["layerId"] == _BUILDINGS_ID and payload["totalMatched"] == 2
+        assert payload["filterSpec"]["conditions"] == [{"field": "eigentuemer", "operator": "eq", "value": "Münchner Wohnen"}]
+
+    def test_first_turn_without_context(self):
+        commands = builder._build_commands(_filter_answer())
+
+        assert [c["type"] for c in commands] == ["APPLY_FILTER", "ZOOM_TO_EXTENT"]
+
+    def test_no_features_sends_an_empty_apply_filter(self):
+        commands = builder._build_commands(_filter_answer(0), _active(_BUILDINGS_ID))
+
+        assert [c["type"] for c in commands] == ["APPLY_FILTER"]
+        assert commands[0]["payload"]["features"]["features"] == []
+
+    def test_too_many_changes_nothing(self):
+        assert builder._build_commands(_filter_answer(0, status="too_many"), _active(_BUILDINGS_ID)) == []
+
+    def test_display_layer_in_an_exclusive_group_stays(self):
+        commands = builder._build_commands(_filter_answer(layer_id=_BAUGRUPPEN_ID), _active(_BAUGRUPPEN_ID))
+
+        assert [c["type"] for c in commands] == ["APPLY_FILTER", "ZOOM_TO_EXTENT"]
+
+    def test_plain_count_still_highlights(self):
+        aggregated = _filter_answer()
+        aggregated["dataset_answer"].as_filter = False
+
+        commands = builder._build_commands(aggregated, _active(_BUILDINGS_ID), frozenset({"HIGHLIGHT_FEATURES"}))
+
+        assert commands[0]["type"] == "HIGHLIGHT_FEATURES"
+
+    def test_clear_follow_up_removes_the_filter_and_shows_the_layer(self):
+        context = _filtered_context(_BUILDINGS_ID)
+        aggregated = {**_aggregated(None), "action": _clear_action("Zeigen", _BUILDINGS_ID)}
+
+        commands = builder._build_commands(aggregated, context)
+
+        assert [c["type"] for c in commands] == ["CLEAR_FILTER", "ACTIVATE_LAYER"]

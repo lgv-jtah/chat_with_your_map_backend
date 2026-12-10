@@ -332,3 +332,36 @@ class TestDetectAction:
 )
 def test_detect_action_keywords(query, action):
     assert detect_action_type(query) == action
+
+
+class TestApplyFilterRouting:
+    """CHAT-44: a declared dataset's layer is filtered by tier 1."""
+
+    def test_dataset_layer_goes_to_tier_1(self):
+        from unittest.mock import MagicMock
+
+        service = RealDataServices(
+            load_profile("munich"), locations=FakeLocations(None), layer_search=FakeLayerSearch({}),
+            filter_agent=MagicMock(),
+        )
+        service.tier1 = MagicMock()
+        service.tier1.dataset_for_layer.return_value = object()
+        layer = LayerMatch("Gebäude", "gsm:ascend_gebaeude_gfi", 0.9)
+
+        result = service.apply_filter("q", layer, None, mode="refine", prior_conditions=[])
+
+        assert result is service.tier1.filter_dataset.return_value
+        service.tier1.filter_dataset.assert_called_once_with("q", layer, None, "refine", [])
+        service.filter_agent.filter.assert_not_called()
+
+    def test_other_layer_goes_to_the_filter_agent(self):
+        from unittest.mock import MagicMock
+
+        service = RealDataServices(
+            _PROFILE, locations=FakeLocations(None), layer_search=FakeLayerSearch({}), filter_agent=MagicMock()
+        )
+        layer = LayerMatch("Schulen", "1732", 0.9, typ="OAF")
+
+        result = service.apply_filter("q", layer)
+
+        assert result is service.filter_agent.filter.return_value

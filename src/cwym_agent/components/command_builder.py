@@ -465,6 +465,29 @@ class CommandBuilderComponent:
         if answer.status != "ok":
             return []
 
+        if answer.as_filter:
+            # The layer stays visible (it may be a WMS that colours the
+            # dataset); the matches are drawn on top, also when empty so
+            # an outdated overlay is replaced.
+            overlay = FilterResult(
+                layer_id=answer.layer_id,
+                features={"type": "FeatureCollection", "features": answer.features},
+                number_matched=answer.computed.total,
+                label=answer.area_name,
+                area_kind=answer.area_kind,
+                conditions=answer.conditions,
+                truncated=answer.features_truncated,
+            )
+            commands = self._build_filter_commands({**aggregated, "filter_result": overlay}, context, deactivate_target=False)
+            bbox = None if any(cmd["type"] == "ZOOM_TO_EXTENT" for cmd in commands) else _features_bbox(answer.features)
+            if bbox is not None:
+                commands.append(
+                    ZoomToExtentCommand(
+                        command_id=str(uuid.uuid4()), payload=ZoomToExtentPayload(bbox=_min_span(bbox))
+                    ).model_dump(by_alias=True)
+                )
+            return commands
+
         if answer.operation == "distribution":
             active = set(context.map_state.active_layer_ids) if context else set()
             commands = []
@@ -544,7 +567,7 @@ class CommandBuilderComponent:
         ]
 
     def _build_filter_commands(
-        self, aggregated: dict, context: ConversationContext | None = None
+        self, aggregated: dict, context: ConversationContext | None = None, deactivate_target: bool = True
     ) -> list[dict]:
         """A "Filter" turn stands alone: shows only FilterAgent's matched
         features as an overlay, not the full unfiltered layer (unlike a
@@ -569,7 +592,7 @@ class CommandBuilderComponent:
         commands: list[dict] = []
 
         active_layer_ids = context.map_state.active_layer_ids if context else []
-        if filter_result.layer_id in active_layer_ids:
+        if deactivate_target and filter_result.layer_id in active_layer_ids:
             commands.append(
                 DeactivateLayerCommand(
                     command_id=str(uuid.uuid4()),

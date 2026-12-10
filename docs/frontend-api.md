@@ -412,6 +412,10 @@ previous one. State: if `kind` is set, set `lastLocation = {name: label, kind}`.
 There is one overlay per `layerId`: a new `APPLY_FILTER` for the same
 layer replaces the old overlay and its `filterSpec`.
 
+`layerId` may be a layer the user keeps visible (e.g. a WMS showing a
+declared dataset); the backend then sends no `DEACTIVATE_LAYER` and the
+overlay is drawn on top.
+
 **How the Masterportal addon shows it** (recommended for other
 frontends too): the result is a real, removable layer in the layer
 tree, named after the original layer ("StadtRAD-Stationen Hamburg –
