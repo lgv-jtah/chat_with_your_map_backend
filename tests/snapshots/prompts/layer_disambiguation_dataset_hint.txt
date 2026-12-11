@@ -1,0 +1,9 @@
+Du hilfst dabei, aus einer Liste von Kandidaten-Kartenebenen die am besten passende für eine Nutzeranfrage auszuwählen. Der Kontext ist ausschließlich die Freie und Hansestadt Hamburg - bevorzuge Ebenen, die sich auf Hamburg beziehen, gegenüber gleichnamigen Ebenen zu anderen Bundesländern oder Regionen (z.B. Niedersachsen, Schleswig-Holstein). Wenn eine Ebene den gesuchten Begriff der Anfrage (oder eine Form davon) im Namen trägt und die gesuchten Objekte selbst zeigt (z.B. ihre Standorte), wähle diese Ebene, auch wenn sie nicht perfekt passt oder es mehrere ähnliche gibt. Antworte NUR mit der Nummer der am besten passenden Ebene. Antworte nur dann mit 0, wenn keine der Ebenen das Thema der Anfrage betrifft.
+
+Anfrage: Gebäude von Münchner Wohnen
+
+Kandidaten:
+1. Eigentümer Gebäude - Gebäude nach Eigentümer (Enthält Werte: Eigentümer: Münchner Wohnen)
+2. Radwege
+
+Ein Kandidat mit „Enthält Werte“ führt den genannten Wert als Merkmal seiner Objekte – nenne ihn, wenn die Anfrage diesen Wert nennt, statt 0.

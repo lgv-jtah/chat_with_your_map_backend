@@ -365,3 +365,139 @@ class TestApplyFilterRouting:
         result = service.apply_filter("q", layer)
 
         assert result is service.filter_agent.filter.return_value
+
+
+class _RecordingLlm:
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.prompts: list[tuple[str, str]] = []
+
+    def generate(self, prompt: str, max_tokens: int = 0, label: str = "") -> str:
+        self.prompts.append((label, prompt))
+        return "" if label == "layer_query_expansion" else self.reply
+
+
+class _CentralLayerSearch(FakeLayerSearch):
+    """A ``FakeLayerSearch`` that also knows central layers by id."""
+
+    def __init__(self, results_by_query: dict[str, list[LayerMatch]], central: list[LayerMatch]):
+        super().__init__(results_by_query)
+        self.central = {layer.layer_id: layer for layer in central}
+
+    def get(self, layer_id: str) -> LayerMatch | None:
+        return self.central.get(layer_id)
+
+
+class _FailingWfs:
+    def schema(self, url: str, feature_type: str):
+        raise RuntimeError("down")
+
+
+class _WfsFilterAgent:
+    wfs = _FailingWfs()
+
+
+_OWNER_LAYER = LayerMatch("Eigentümer Gebäude", "test_eigentuemer", 1.0, "Gebäude nach Eigentümer")
+_FIRST_LAYER = LayerMatch("Gebäude", "test_gebaeude", 1.0)
+_UNRELATED = [LayerMatch("Radwege", "r1", 0.9), LayerMatch("Parks", "p1", 0.8)]
+
+
+def _dataset_service(tmp_path, central, llm, results=None):
+    from fixtures.datasets import buildings_profile
+
+    search = _CentralLayerSearch({"Gebäude von Wohnbau": _UNRELATED if results is None else results}, central)
+    service = RealDataServices(
+        buildings_profile(tmp_path), locations=FakeLocations(None), layer_search=search, llm=llm
+    )
+    return service, search
+
+
+class TestDatasetValueHint:
+    def test_injects_display_layer_first_and_hints_the_llm(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(tmp_path, [_OWNER_LAYER, _FIRST_LAYER], llm)
+
+        result = service.resolve_layer("Gebäude von Wohnbau")
+
+        assert result is not None and result.layer_id == "test_eigentuemer"
+        prompt = dict(llm.prompts)["layer_disambiguation"]
+        assert "1. Eigentümer Gebäude - Gebäude nach Eigentümer (Enthält Werte: Eigentümer: Wohnbau)" in prompt
+        assert "Ein Kandidat mit „Enthält Werte“" in prompt
+        assert "2. Radwege" in prompt
+
+    def test_hint_replaces_candidate_of_same_name(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(
+            tmp_path, [_OWNER_LAYER], llm, results=[LayerMatch("Eigentümer Gebäude", "other", 0.9), *_UNRELATED]
+        )
+
+        service.resolve_layer("Gebäude von Wohnbau")
+
+        assert dict(llm.prompts)["layer_disambiguation"].count("Eigentümer Gebäude") == 1
+
+    def test_hint_outside_allowed_layers_is_not_injected(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(tmp_path, [_OWNER_LAYER], llm)
+
+        result = service.resolve_layer("Gebäude von Wohnbau", allowed_layer_ids={"r1", "p1"})
+
+        assert result is not None and result.layer_id == "r1"
+        assert "Enthält Werte" not in dict(llm.prompts)["layer_disambiguation"]
+
+    def test_falls_back_to_first_dataset_layer(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(tmp_path, [_FIRST_LAYER], llm)
+
+        result = service.resolve_layer("Gebäude von Wohnbau")
+
+        assert result is not None and result.layer_id == "test_gebaeude"
+
+    def test_no_layer_in_index_means_no_injection(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(tmp_path, [], llm)
+
+        result = service.resolve_layer("Gebäude von Wohnbau")
+
+        assert result is not None and result.layer_id == "r1"
+        assert "Enthält Werte" not in dict(llm.prompts)["layer_disambiguation"]
+
+    def test_hint_is_sole_candidate_when_search_finds_nothing(self, tmp_path):
+        llm = _RecordingLlm("1")
+        service, _ = _dataset_service(tmp_path, [_OWNER_LAYER], llm, results=[])
+
+        result = service.resolve_layer("Gebäude von Wohnbau")
+
+        assert result is not None and result.layer_id == "test_eigentuemer"
+        assert llm.prompts[0][0] == "layer_query_expansion"
+        assert len(llm.prompts) == 1
+
+    def test_no_dataset_leaves_prompt_unchanged(self):
+        llm = _RecordingLlm("1")
+        layer_search = FakeLayerSearch({"query": [LayerMatch("A", "1", 0.5), LayerMatch("B", "2", 0.4)]})
+
+        _service(layer_search=layer_search, llm=llm).resolve_layer("query")
+
+        prompt = dict(llm.prompts)["layer_disambiguation"]
+        assert "Enthält" not in prompt
+        assert prompt.endswith("Kandidaten:\n1. A\n2. B")
+
+    def test_failing_wfs_schema_in_warm_up_gives_labels_only(self, tmp_path):
+        from fixtures.datasets import buildings_profile
+
+        def to_wfs(data: dict) -> None:
+            data["datasets"]["buildings"]["source"] = {"type": "wfs", "url": "http://wfs.invalid/ows", "feature_type": "x:y"}
+
+        search = _CentralLayerSearch({}, [_OWNER_LAYER])
+        search.warm_up = lambda: None  # type: ignore[attr-defined]
+        service = RealDataServices(
+            buildings_profile(tmp_path, to_wfs),
+            locations=FakeLocations(None),
+            layer_search=search,
+            filter_agent=_WfsFilterAgent(),  # type: ignore[arg-type]
+            llm=_RecordingLlm("1"),
+        )
+
+        service.warm_up()
+
+        assert service.dataset_terms.match("Wohnbau") == []
+        assert [h.label for h in service.dataset_terms.match("nach Eigentümer")] == ["Eigentümer"]
