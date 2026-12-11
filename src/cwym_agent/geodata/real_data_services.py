@@ -33,13 +33,15 @@ earlier pipeline testing), so:
 import logging
 import re
 from collections.abc import Collection
+from dataclasses import replace
 from typing import Any
 
 import httpx
 
-from cwym_agent.city_profile import CityProfile
+from cwym_agent.city_profile import CityProfile, FileSourceConfig, WfsSourceConfig
 from cwym_agent.geodata.actions import detect_action
 from cwym_agent.geodata.adapters import build_boundary_source, build_geocoder, build_layer_catalog_source
+from cwym_agent.geodata.dataset_terms import DatasetTermIndex, TermHit
 from cwym_agent.geodata.filter_agent import FilterAgent
 from cwym_agent.geodata.layer_fields import LayerFieldsService, LayerHint
 from cwym_agent.geodata.layer_search import LayerSearchService
@@ -54,7 +56,7 @@ from cwym_agent.geodata.types import (
     LayerMatch,
     LocationMatch,
 )
-from cwym_agent.geodata.tier1 import Tier1Analyzer, load_datasets
+from cwym_agent.geodata.tier1 import LoadedDataset, Tier1Analyzer, category_values, load_datasets
 from cwym_agent.geodata.udp_analysis import UdpAnalysisClient
 from cwym_agent.llm.qwen3_client import Qwen3Client
 
@@ -83,6 +85,13 @@ _LAYER_SELECTION_PROMPT_TEMPLATE = (
     "Kandidaten:\n{candidates}"
 )
 
+# Only added when a candidate was injected from a dataset term (CHAT-47).
+_DATASET_HINT_SENTENCE = (
+    "\n\nEin Kandidat mit „Enthält Werte“ führt den genannten Wert als "
+    "Merkmal seiner Objekte – nenne ihn, wenn die Anfrage diesen Wert "
+    "nennt, statt 0."
+)
+
 _QUERY_EXPANSION_PROMPT_TEMPLATE = (
     "Du hilfst dabei, für eine Nutzeranfrage passende Suchbegriffe für "
     "{city_genitive} offiziellen Geodaten-Katalog zu finden. Nenne bis zu 3 "
@@ -103,6 +112,11 @@ def _format_candidates(candidates: list[LayerMatch]) -> str:
             line += f" - {candidate.description}"
         lines.append(line)
     return "\n".join(lines)
+
+
+def _with_reason(description: str, hit: TermHit) -> str:
+    reason = f"Enthält Werte: {hit.label}: {hit.value}" if hit.value else f"Enthält das Merkmal: {hit.label}"
+    return f"{description} ({reason})" if description else reason
 
 
 def _parse_selection_index(reply: str, num_candidates: int) -> int | None:
@@ -157,6 +171,9 @@ class RealDataServices:
         self.layer_fields = LayerFieldsService(
             self.settings, self.filter_agent, self.tier1.datasets, self._central_layer
         )
+        self.dataset_terms = DatasetTermIndex(
+            self.tier1.datasets, self._dataset_values, self.settings.filter_queryables_cache_ttl
+        )
         self.udp_analysis = udp_analysis or UdpAnalysisClient(profile.extent, self.settings)
 
         # The city itself. A city's address search typically indexes only
@@ -177,6 +194,45 @@ class RealDataServices:
         """
 
         self.layer_search.warm_up()
+        try:
+            self.dataset_terms.refresh()
+        except Exception:
+            logger.warning("Fetching dataset values failed", exc_info=True)
+
+    def _dataset_values(self, dataset: LoadedDataset) -> dict[str, list[str]] | None:
+        """Known values per attribute, None when they cannot be fetched now.
+        OAF datasets have none (labels only)."""
+
+        config = dataset.config
+        source = config.source
+        try:
+            if isinstance(source, FileSourceConfig):
+                return category_values(dataset.features or [], config.attributes)
+            if isinstance(source, WfsSourceConfig):
+                schema = self.filter_agent.wfs.schema(source.url.split("?")[0], source.feature_type)
+                return None if schema is None else schema.examples
+            return {}
+        except Exception:
+            logger.warning("Values of dataset %s unavailable", dataset.key, exc_info=True)
+            return None
+
+    def _dataset_hint_layer(self, hits: list[TermHit], allowed_layer_ids: Collection[str] | None) -> LayerMatch | None:
+        """The layer of the dataset the query names a value or attribute of:
+        the attribute's display layer, else the dataset's first layer."""
+
+        if not hits:
+            return None
+        config = self.tier1.datasets[hits[0].dataset_key].config
+        first_layer = config.layers[0] if config.layers else None
+        display_layer = config.attributes[hits[0].attribute].display_layer
+        layer = None
+        for layer_id in dict.fromkeys(i for i in (display_layer, first_layer) if i):
+            layer = self._central_layer(layer_id)
+            if layer is not None:
+                break
+        if layer is None or (allowed_layer_ids is not None and layer.layer_id not in allowed_layer_ids):
+            return None
+        return replace(layer, description=_with_reason(layer.description, hits[0]))
 
     def _central_layer(self, layer_id: str) -> LayerMatch | None:
         """The central catalog's entry for an id (a search double without
@@ -212,12 +268,19 @@ class RealDataServices:
 
         results_per_term = [self.layer_search.search(t, allowed_layer_ids=allowed_layer_ids) for t in search_terms]
         candidates = self._fuse_by_rank(results_per_term)
+
+        self.dataset_terms.refresh()
+        hint = self._dataset_hint_layer(self.dataset_terms.match(query), allowed_layer_ids)
+        if hint is not None:
+            hint_name = hint.name.strip().lower()
+            candidates = [hint, *(c for c in candidates if c.name.strip().lower() != hint_name)]
+
         if not candidates:
             return None
 
         candidates = candidates[: self.settings.layer_result_top_k]
 
-        return self._select_layer_with_llm(query, candidates)
+        return self._select_layer_with_llm(query, candidates, with_dataset_hint=hint is not None)
 
     @staticmethod
     def _fuse_by_rank(results_per_term: list[list[LayerMatch]]) -> list[LayerMatch]:
@@ -284,7 +347,9 @@ class RealDataServices:
         terms = [term.strip() for term in reply.split(",")]
         return [term for term in terms if term]
 
-    def _select_layer_with_llm(self, query: str, candidates: list[LayerMatch]) -> LayerMatch | None:
+    def _select_layer_with_llm(
+        self, query: str, candidates: list[LayerMatch], with_dataset_hint: bool = False
+    ) -> LayerMatch | None:
         if len(candidates) == 1:
             return candidates[0]
 
@@ -295,6 +360,8 @@ class RealDataServices:
             city=self.profile.name,
             neighbouring_regions=", ".join(self.profile.prompt.neighbouring_regions),
         )
+        if with_dataset_hint:
+            prompt += _DATASET_HINT_SENTENCE
 
         try:
             reply = self.llm.generate(

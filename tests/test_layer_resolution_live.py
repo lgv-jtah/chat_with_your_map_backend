@@ -110,3 +110,39 @@ def test_layer_resolution_measurement(real_data_services: RealDataServices) -> N
 
     strict = sum(counts[query]["strict"] for query in _SCHOOL_QUERIES)
     assert strict >= 19, f"strict school layer found in only {strict} of {len(_SCHOOL_QUERIES) * _RUNS} resolutions"
+
+
+_MUNICH_QUERIES = [
+    "Zeige nur die Gebäude von Münchner Wohnen",
+    "Gebäude von Münchner Wohnen",
+    "Gebäude Münchner Wohnen",
+    "Kitas in Harthof",
+    "Gebäude mit Fernwärme",
+]
+_MUNICH_RUNS = 5
+
+
+def test_munich_dataset_value_measurement() -> None:
+    """CHAT-47: a query naming a value of the declared buildings dataset
+    resolves to one of the dataset's layers. Reported, not asserted."""
+
+    service = RealDataServices(load_profile("munich"))
+    service.warm_up()
+    dataset_layers = service.tier1.datasets["buildings"].config.layer_ids
+    lock = threading.Lock()
+    original_search = service.layer_search.search
+
+    def locked_search(term: str, allowed_layer_ids=None) -> list[LayerMatch]:
+        with lock:
+            return original_search(term, allowed_layer_ids=allowed_layer_ids)
+
+    service.layer_search.search = locked_search  # type: ignore[method-assign]
+
+    jobs = [query for query in _MUNICH_QUERIES for _ in range(_MUNICH_RUNS)]
+    with ThreadPoolExecutor(6) as pool:
+        layers = list(pool.map(service.resolve_layer, jobs))
+
+    for query in _MUNICH_QUERIES:
+        found = [layer for q, layer in zip(jobs, layers) if q == query]
+        in_dataset = sum(1 for layer in found if layer is not None and layer.layer_id in dataset_layers)
+        print(f"{query}: {in_dataset}/{_MUNICH_RUNS} in dataset layers; {Counter(l.name if l else None for l in found)}")

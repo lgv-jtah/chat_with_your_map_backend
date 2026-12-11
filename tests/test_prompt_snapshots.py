@@ -469,3 +469,23 @@ def test_suggestions_prompt_uses_the_profiles_places():
     prompt = llm.generate_prompts[0][1]
     assert "Nordviertel" in prompt and "Südhafen" in prompt
     assert not [w for w in TestOtherCity._HAMBURG_WORDS if w in prompt]
+
+
+class TestDatasetHintPrompt:
+    def test_layer_disambiguation_with_dataset_hint(self):
+        llm = _RecordingLlm(generate_reply="1")
+        services = RealDataServices(
+            _PROFILE,
+            locations=_Unused(),
+            layer_search=_FakeLayerSearch(),
+            filter_agent=_Unused(),
+            llm=llm,
+            udp_analysis=_Unused(),
+        )
+        candidates = [
+            LayerMatch("Eigentümer Gebäude", "1", 1.0, "Gebäude nach Eigentümer (Enthält Werte: Eigentümer: Münchner Wohnen)"),
+            LayerMatch("Radwege", "2", 0.5),
+        ]
+        services._select_layer_with_llm("Gebäude von Münchner Wohnen", candidates, with_dataset_hint=True)
+
+        assert_snapshot("layer_disambiguation_dataset_hint", dict(llm.generate_prompts)["layer_disambiguation"])
