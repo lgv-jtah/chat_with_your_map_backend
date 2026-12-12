@@ -24,13 +24,18 @@ _MIN_LABEL_LENGTH = 6
 _GENERIC_VALUES = {"ja", "nein", "true", "false", "keine", "sonstige", "unbekannt", "vorhanden", "nicht vorhanden"}
 _FOLDS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 _NON_ALNUM = re.compile(r"[^0-9a-z]+")
+# Inflection endings a query word may carry on top of a stored value
+# ("Kitas" for "Kita"); only for values long enough that this is not noise.
+_PLURAL_SUFFIXES = ("s", "n", "en", "e")
+_MIN_INFLECTABLE_LENGTH = 4
 _NUMERIC = re.compile(r"[\d\s]+")
 
 
 def normalize(text: str) -> str:
     """Casefolded, umlauts folded, punctuation as spaces, padded with one
     space each side so ``f" {term} " in normalize(query)`` is a whole-word
-    match."""
+    match (``DatasetTermIndex.match`` additionally tolerates plural endings
+    on the query side)."""
 
     folded = text.casefold().translate(_FOLDS)
     return f" {_NON_ALNUM.sub(' ', folded).strip()} "
@@ -120,9 +125,10 @@ class DatasetTermIndex:
         one dataset - otherwise nothing, as the query is not about one."""
 
         padded = normalize(query)
+        tokens = padded.split()
         value_terms = self._value_terms
         values = sorted(value_terms, key=len, reverse=True)
-        value_hits = [hit for term in values if f" {term} " in padded for hit in value_terms[term]]
+        value_hits = [hit for term in values if _contains_term(tokens, term.split()) for hit in value_terms[term]]
         label_hits = [hit for term, hits in self._label_terms.items() if f" {term} " in padded for hit in hits]
         hits = value_hits + label_hits
         if len({hit.dataset_key for hit in hits}) != 1:
@@ -153,6 +159,25 @@ class DatasetTermIndex:
                 if len(term) >= _MIN_LABEL_LENGTH:
                     terms.setdefault(term, []).append(TermHit(key, attribute, label, None))
         return terms
+
+
+def _token_matches(query_token: str, value_token: str) -> bool:
+    if query_token == value_token:
+        return True
+    return len(value_token) >= _MIN_INFLECTABLE_LENGTH and any(
+        query_token == value_token + suffix for suffix in _PLURAL_SUFFIXES
+    )
+
+
+def _contains_term(tokens: list[str], term: list[str]) -> bool:
+    """Whether ``term`` occurs as a contiguous run of whole query tokens,
+    each token optionally carrying a plural ending."""
+
+    size = len(term)
+    return any(
+        all(_token_matches(q, v) for q, v in zip(tokens[start : start + size], term))
+        for start in range(len(tokens) - size + 1)
+    )
 
 
 def _label(labels: dict[str, str]) -> str:

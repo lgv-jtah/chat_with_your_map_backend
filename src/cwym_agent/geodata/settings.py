@@ -70,6 +70,15 @@ class GeodataSettings:
     layer_llm_max_tokens: int = field(
         default_factory=lambda: _env_int("CWYM_LAYER_LLM_MAX_TOKENS", 2048)
     )
+    # Independent expansion samples per layer query (merged round-robin);
+    # 1 disables sampling. Default 1: 3 samples did not improve resolution
+    # in the CHAT-42 measurement but doubled the p90 latency.
+    layer_expansion_samples: int = field(
+        default_factory=lambda: max(1, _env_int("CWYM_LAYER_EXPANSION_SAMPLES", 1))
+    )
+    layer_expansion_max_terms: int = field(
+        default_factory=lambda: max(1, _env_int("CWYM_LAYER_EXPANSION_MAX_TERMS", 6))
+    )
 
     address_search_url: str | None = field(default_factory=lambda: _env_str_or_none("CWYM_ADDRESS_SEARCH_URL"))
     # Official area outlines (OGC API Features) - replace the address

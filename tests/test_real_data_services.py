@@ -10,13 +10,15 @@ names.
 """
 
 import json
+import threading
 
 import httpx2
 import pytest
 
 from cwym_agent.city_profile import load_profile
 from cwym_agent.geodata.actions import detect_action_type
-from cwym_agent.geodata.real_data_services import RealDataServices
+from cwym_agent import observability
+from cwym_agent.geodata.real_data_services import RealDataServices, _sanitize_expansion
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import ActionMatch, LayerMatch, LocationMatch
 from cwym_agent.llm.qwen3_client import Qwen3Client
@@ -53,6 +55,8 @@ _PROFILE = load_profile("hamburg")
 def _service(**kwargs) -> RealDataServices:
     kwargs.setdefault("locations", FakeLocations(None))
     kwargs.setdefault("layer_search", FakeLayerSearch({}))
+    # One sample keeps the LLM call sequence deterministic; sampling has its own tests.
+    kwargs.setdefault("settings", GeodataSettings(layer_expansion_samples=1))
     return RealDataServices(_PROFILE, **kwargs)
 
 
@@ -407,7 +411,8 @@ def _dataset_service(tmp_path, central, llm, results=None):
 
     search = _CentralLayerSearch({"Gebäude von Wohnbau": _UNRELATED if results is None else results}, central)
     service = RealDataServices(
-        buildings_profile(tmp_path), locations=FakeLocations(None), layer_search=search, llm=llm
+        buildings_profile(tmp_path), locations=FakeLocations(None), layer_search=search, llm=llm,
+        settings=GeodataSettings(layer_expansion_samples=1),
     )
     return service, search
 
@@ -501,3 +506,114 @@ class TestDatasetValueHint:
 
         assert service.dataset_terms.match("Wohnbau") == []
         assert [h.label for h in service.dataset_terms.match("nach Eigentümer")] == ["Eigentümer"]
+
+
+class _SamplingLlm:
+    """Thread-safe fake LLM: expansion calls get the next of ``expansions``
+    (an Exception instance is raised), disambiguation answers ``selection``."""
+
+    def __init__(self, expansions: list, selection: str = "1"):
+        self._expansions = list(expansions)
+        self._selection = selection
+        self._lock = threading.Lock()
+        self.labels: list[str] = []
+
+    def generate(self, prompt: str, max_tokens: int = 0, label: str = "") -> str:
+        with self._lock:
+            self.labels.append(label)
+            if label != "layer_query_expansion":
+                return self._selection
+            reply = self._expansions.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def expansion_calls(self) -> int:
+        return self.labels.count("layer_query_expansion")
+
+
+def _sampling_service(llm, search=None, **settings) -> tuple[RealDataServices, FakeLayerSearch]:
+    search = search or FakeLayerSearch({})
+    service = _service(
+        layer_search=search, llm=llm, settings=GeodataSettings(**{"layer_expansion_samples": 3, **settings})
+    )
+    return service, search
+
+
+class TestExpansionSampling:
+    def test_samples_are_merged_and_each_term_searched_once(self):
+        llm = _SamplingLlm(["Fahrradluftstation", "StadtRAD, Leihrad", "Bike-Sharing"])
+        match = LayerMatch("StadtRAD-Stationen", "2", 0.4)
+        service, search = _sampling_service(llm, FakeLayerSearch({"StadtRAD": [match]}))
+
+        assert service.resolve_layer("Fahrradstationen") == match
+        assert llm.expansion_calls() == 3
+        assert "StadtRAD" in search.queries
+        assert len(search.queries) == len(set(search.queries))
+        assert search.queries[0] == "Fahrradstationen"
+
+    def test_failing_sample_does_not_hide_the_others(self):
+        llm = _SamplingLlm([RuntimeError("boom"), "StadtRAD", "Leihrad"])
+        service, search = _sampling_service(llm)
+        service.resolve_layer("Fahrradstationen")
+        assert sorted(search.queries[1:]) == ["Leihrad", "StadtRAD"]
+
+    def test_all_samples_failing_searches_only_the_query(self):
+        llm = _SamplingLlm([RuntimeError("a"), RuntimeError("b"), RuntimeError("c")])
+        service, search = _sampling_service(llm)
+        service.resolve_layer("Fahrradstationen")
+        assert search.queries == ["Fahrradstationen"]
+
+    def test_cap_keeps_the_first_term_of_each_sample(self):
+        llm = _SamplingLlm(["A1, A2", "B1, B2", "C1, C2"])
+        service, search = _sampling_service(llm, layer_expansion_max_terms=2)
+        service.resolve_layer("Fahrradstationen")
+        assert search.queries[1:] == ["A1", "B1"]
+
+    def test_merge_drops_the_query_itself_and_duplicates(self):
+        # Round-robin: the first sample's own query term is dropped, then the
+        # first-seen spelling of the duplicated term wins.
+        llm = _SamplingLlm(["fahrradstationen, Kita", "KITA", "Kita"])
+        service, search = _sampling_service(llm)
+        service.resolve_layer("Fahrradstationen")
+        assert search.queries[1:] == ["KITA"]
+
+    def test_every_sample_lands_in_the_run_trace(self):
+        import contextvars
+
+        class TracingLlm(_SamplingLlm):
+            def generate(self, prompt: str, max_tokens: int = 0, label: str = "") -> str:
+                observability.record_llm_call(label, 0.0)
+                return super().generate(prompt, max_tokens, label)
+
+        service, _ = _sampling_service(TracingLlm(["A", "B", "C"]))
+
+        def run():
+            trace = observability.start_run("thread-x", "run-x")
+            service.resolve_layer("Fahrradstationen")
+            return trace
+
+        trace = contextvars.copy_context().run(run)
+        labels = [call["label"] for call in trace.llm_calls]
+        assert labels.count("layer_query_expansion") == 3
+
+
+class TestSanitizeExpansion:
+    @pytest.mark.parametrize(
+        ("reply", "expected"),
+        [
+            ("StadtRAD", ["StadtRAD"]),
+            ("Bike + Ride", ["Bike + Ride"]),
+            ("„Kita“", ["Kita"]),
+            ("1. StadtRAD", ["StadtRAD"]),
+            ("StadtRAD.", ["StadtRAD"]),
+            ("StadtRAD, Leihrad\nKita", ["StadtRAD", "Leihrad", "Kita"]),
+            ("自行车租赁", []),
+            ("No—just answer the terms", []),
+            ("x" * 60, []),
+            ("Hinweis: nur Begriffe", []),
+            ("", []),
+        ],
+    )
+    def test_sanitize(self, reply, expected):
+        assert _sanitize_expansion(reply) == expected

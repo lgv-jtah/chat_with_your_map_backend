@@ -35,6 +35,7 @@ from cwym_agent.geodata.filter_agent import FilterAgent
 from cwym_agent.geodata.layer_fields import FieldHint, LayerHint
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.real_data_services import RealDataServices
+from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import ActionMatch, FilterResult, LayerMatch, LocationMatch
 from cwym_agent.llm.qwen3_client import Qwen3Client
 from cwym_agent.settings import Qwen3Settings
@@ -258,6 +259,7 @@ class TestLayerResolutionPrompts:
             filter_agent=_Unused(),
             llm=llm,
             udp_analysis=_Unused(),
+            settings=GeodataSettings(layer_expansion_samples=1),
         )
         services.resolve_layer("Fahrradstationen")
 
@@ -353,7 +355,7 @@ class TestOtherCity:
 
         RealDataServices(
             profile, locations=_Unused(), layer_search=Candidates(), filter_agent=_Unused(), llm=llm,
-            udp_analysis=_Unused(),
+            udp_analysis=_Unused(), settings=GeodataSettings(layer_expansion_samples=1),
         ).resolve_layer("Spielplätze")
         FilterAgent(profile.prompt.area_terms, llm=llm, queryables_cache=_Unused(), wfs_client=_Unused())._extract_conditions(
             "Spielplätze mit Rutsche", {"ausstattung": {"type": "string"}}

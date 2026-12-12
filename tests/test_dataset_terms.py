@@ -202,3 +202,35 @@ def test_concurrent_retry_after_failure(tmp_path):
     assert not errors
     assert calls == [False, True]
     assert [h.dataset_key for h in index.match("Gebäude von Münchner Wohnen")] == ["buildings"]
+
+
+def _owner_index(tmp_path, values: list[str]) -> DatasetTermIndex:
+    return _index(_datasets(tmp_path), {"buildings": {"eigentuemer": values}})
+
+
+def test_plural_query_token_matches_value(tmp_path):
+    index = _owner_index(tmp_path, ["Kita", "Wohnung"])
+
+    assert [h.value for h in index.match("Kitas in Harthof")] == ["Kita"]
+    assert [h.value for h in index.match("Wohnungen")] == ["Wohnung"]
+
+
+def test_inflected_last_token_of_multi_word_value_matches(tmp_path):
+    index = _owner_index(tmp_path, ["Städtische Wohnung"])
+
+    assert [h.value for h in index.match("städtische Wohnungen zeigen")] == ["Städtische Wohnung"]
+
+
+def test_plural_tolerance_has_limits(tmp_path):
+    index = _owner_index(tmp_path, ["Bau", "Kita", "Nein"])
+
+    assert index.match("Baus") == []
+    assert index.match("Kitaplatz") == []
+    assert index.match("Neinen") == []
+
+
+def test_plural_of_value_in_two_datasets_gives_nothing(tmp_path):
+    datasets = _two_datasets(tmp_path)
+    values = {"buildings": {"eigentuemer": ["Kita"]}, "other": {"traeger": ["Kita"]}}
+
+    assert _index(datasets, values).match("Kitas") == []
