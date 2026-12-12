@@ -1,0 +1,53 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<WFS_Capabilities version="2.0.0" xmlns="http://www.opengis.net/wfs/2.0" xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:ows="http://www.opengis.net/ows/1.1" xmlns:ogc="http://www.opengis.net/ogc" xmlns:fes="http://www.opengis.net/fes/2.0" xmlns:gml="http://www.opengis.net/gml" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.opengis.net/wfs/2.0 http://schemas.opengis.net/wfs/2.0/wfs.xsd">
+<FeatureTypeList>
+<FeatureType>
+      <Name xmlns:de.hh.up="https://registry.gdi-de.org/id/de.hh.up">de.hh.up:e_kita_500</Name>
+      <Title>e_kita_500</Title>
+      <DefaultCRS>EPSG:25832</DefaultCRS>
+      <OtherCRS>EPSG:4326</OtherCRS>
+      <OtherCRS>EPSG:4258</OtherCRS>
+      <OtherCRS>EPSG:3857</OtherCRS>
+      <OtherCRS>EPSG:3044</OtherCRS>
+      <OtherCRS>EPSG:25833</OtherCRS>
+      <OtherCRS>EPSG:31467</OtherCRS>
+      <OutputFormats>
+        <Format>application/gml+xml; version=3.1</Format>
+        <Format>text/xml; subtype=gml/3.1.1</Format>
+        <Format>application/gml+xml; version=3.2</Format>
+        <Format>text/xml; subtype=gml/3.2.1</Format>
+        <Format>text/csv</Format>
+        <Format>application/geo+json</Format>
+      </OutputFormats>
+      <ows:WGS84BoundingBox>
+        <ows:LowerCorner>7.853001 52.553103</ows:LowerCorner>
+        <ows:UpperCorner>12.449138 54.556065</ows:UpperCorner>
+      </ows:WGS84BoundingBox>
+      <MetadataURL xlink:href="https://metaver.de/csw?Service=CSW&amp;Request=GetRecordById&amp;Version=2.0.2&amp;id=3232F5B6-3FE6-40EC-89CD-56E8B833412F&amp;outputSchema=http://www.isotc211.org/2005/gmd&amp;elementSetName=full"/>
+    </FeatureType>
+<FeatureType>
+      <Name xmlns:de.hh.up="https://registry.gdi-de.org/id/de.hh.up">de.hh.up:e_kita_100</Name>
+      <Title>e_kita_100</Title>
+      <DefaultCRS>EPSG:25832</DefaultCRS>
+      <OtherCRS>EPSG:4326</OtherCRS>
+      <OtherCRS>EPSG:4258</OtherCRS>
+      <OtherCRS>EPSG:3857</OtherCRS>
+      <OtherCRS>EPSG:3044</OtherCRS>
+      <OtherCRS>EPSG:25833</OtherCRS>
+      <OtherCRS>EPSG:31467</OtherCRS>
+      <OutputFormats>
+        <Format>application/gml+xml; version=3.1</Format>
+        <Format>text/xml; subtype=gml/3.1.1</Format>
+        <Format>application/gml+xml; version=3.2</Format>
+        <Format>text/xml; subtype=gml/3.2.1</Format>
+        <Format>text/csv</Format>
+        <Format>application/geo+json</Format>
+      </OutputFormats>
+      <ows:WGS84BoundingBox>
+        <ows:LowerCorner>8.474205 52.560140</ows:LowerCorner>
+        <ows:UpperCorner>12.431377 54.545096</ows:UpperCorner>
+      </ows:WGS84BoundingBox>
+      <MetadataURL xlink:href="https://metaver.de/csw?Service=CSW&amp;Request=GetRecordById&amp;Version=2.0.2&amp;id=3232F5B6-3FE6-40EC-89CD-56E8B833412F&amp;outputSchema=http://www.isotc211.org/2005/gmd&amp;elementSetName=full"/>
+    </FeatureType>
+</FeatureTypeList>
+</WFS_Capabilities>

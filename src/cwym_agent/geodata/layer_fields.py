@@ -37,7 +37,7 @@ from cwym_agent.geodata.filter_agent import FilterAgent
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.tier1 import LoadedDataset, category_values
-from cwym_agent.geodata.types import LayerMatch, with_details
+from cwym_agent.geodata.types import LayerMatch, with_details, with_portal_details
 
 logger = logging.getLogger(__name__)
 
@@ -320,7 +320,7 @@ class LayerFieldsService:
         base = layer or portal or central
         if base is None:
             return None
-        return with_details(with_details(base, portal), central)
+        return with_details(with_portal_details(base, portal), central)
 
     def _cached(self, layer_id: str) -> LayerHint | None:
         entry = self._cache.get(layer_id)

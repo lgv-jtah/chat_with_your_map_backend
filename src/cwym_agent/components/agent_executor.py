@@ -10,6 +10,7 @@ provided.
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from haystack import component
 
@@ -19,7 +20,7 @@ from cwym_agent.geodata.analysis import OPERATIONS
 from cwym_agent.geodata.conversation_context import ConversationContext
 from cwym_agent.geodata.portal_catalog_resolver import LayerCatalog
 from cwym_agent.geodata.interfaces import DataServices
-from cwym_agent.geodata.types import FilterCondition, LayerMatch, with_details
+from cwym_agent.geodata.types import FilterCondition, LayerMatch, with_portal_details
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,9 @@ class AgentExecutorComponent:
 
             execution_log.append({"agent_name": agent_name, "result": result})
 
-        implicit_query = self._implicit_filter_query(plan_json.get("steps", []), results_by_agent, layer_catalog)
+        implicit_query = self._implicit_filter_query(
+            plan_json.get("steps", []), results_by_agent, layer_catalog, self._complete_layer
+        )
         if implicit_query is not None:
             logger.info("agent_executor: layer + area resolved but no filter planned - filtering %r", implicit_query)
             observability.note("implicit filter_agent added: layer + area resolved but no filter planned")
@@ -175,9 +178,19 @@ class AgentExecutorComponent:
 
         return {"execution_log": execution_log}
 
+    def _complete_layer(self, layer: LayerMatch | None) -> LayerMatch | None:
+        """The layer with the service details only its service reveals
+        (WFS feature type); data services without that stay as they are."""
+
+        complete = getattr(self.data_services, "complete_layer", None)
+        return complete(layer) if layer is not None and callable(complete) else layer
+
     @staticmethod
     def _implicit_filter_query(
-        steps: list[dict], results_by_agent: dict[str, object], layer_catalog: LayerCatalog | None
+        steps: list[dict],
+        results_by_agent: dict[str, object],
+        layer_catalog: LayerCatalog | None,
+        complete_layer: Callable[[LayerMatch | None], LayerMatch | None] | None = None,
     ) -> str | None:
         """A layer in an area ("Grundschulen in Hoheluft-West") means only
         that area's features - but the planner doesn't always plan
@@ -202,7 +215,9 @@ class AgentExecutorComponent:
             return None
 
         if layer_catalog is not None:
-            layer = with_details(layer, layer_catalog.get(layer.layer_id))
+            layer = with_portal_details(layer, layer_catalog.get(layer.layer_id))
+        if complete_layer is not None:
+            layer = complete_layer(layer) or layer
         filterable = (layer.typ == "OAF" and layer.collection and layer.url) or (
             layer.typ == "WFS" and layer.feature_type and layer.url
         )
@@ -308,7 +323,8 @@ class AgentExecutorComponent:
         # The central search knows a layer's service type/URL but not a
         # WFS feature type - the portal's own layer list does.
         if layer is not None and layer_catalog is not None:
-            layer = with_details(layer, layer_catalog.get(layer.layer_id))
+            layer = with_portal_details(layer, layer_catalog.get(layer.layer_id))
+        layer = self._complete_layer(layer)
 
         locations = results_by_agent.get("location_extractor") or []
         location = locations[0] if locations else None

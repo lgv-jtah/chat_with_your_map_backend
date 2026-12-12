@@ -1,0 +1,14 @@
+{
+ "id": "gsm:ascend_gebaeude_gfi",
+ "name": "ASCEND Gebäudeinfo GFI | building information",
+ "url": "https://geoportal.muenchen.de/geoserver/gsm/wms",
+ "layers": "gsm:ascend_gebaeude_gfi",
+ "datasets": [
+  {
+   "md_id": "380de9e2-3c3c-4acf-8bca-36f09b4db47f",
+   "md_name": "ASCEND Gebäudeinfo GFI | invisible building layer",
+   "csw_url": "https://geoportal.muenchen.de/csw",
+   "show_doc_url": "https://geoportal.muenchen.de/collections/metadata:main/items/"
+  }
+ ]
+}

@@ -11,6 +11,7 @@ this must be tested against the real model, not a mock.
 """
 
 import os
+import time
 
 import httpx
 import pytest
@@ -149,3 +150,31 @@ def test_bare_hamburg_query_uses_city_center(real_data_services: RealDataService
     assert result[0].name == "Hamburg"
     assert result[0].latitude == 53.5511
     assert result[0].longitude == 9.9937
+
+
+def test_wfs_layers_without_portal_catalog_have_filterable_hints(real_data_services: RealDataServices):
+    hints = real_data_services.describe_layers(["753", "12868"], None)
+
+    for layer_id in ("753", "12868"):
+        assert hints[layer_id].filterable and hints[layer_id].fields, layer_id
+
+
+def test_kitas_in_wandsbek_can_be_counted(real_data_services: RealDataServices):
+    layer = real_data_services.layer_search.get("753")
+    assert layer is not None and layer.feature_type
+    # The address search is flaky (it drops connections now and then).
+    locations = []
+    for _ in range(4):
+        locations = [loc for loc in real_data_services.resolve_locations("Wandsbek") if loc.boundary]
+        if locations:
+            break
+        time.sleep(2)
+    assert locations
+    location = locations[0]
+
+    result = real_data_services.filter_agent.filter("Kitas in Wandsbek", layer, location)
+
+    assert result is not None
+    count = result.number_matched if result.number_matched is not None else len(result.features["features"])
+    assert count >= 0
+    print(f"Kitas in Wandsbek: {count} (number_matched={result.number_matched})")

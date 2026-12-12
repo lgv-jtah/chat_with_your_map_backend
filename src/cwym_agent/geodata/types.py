@@ -99,6 +99,19 @@ def with_details(layer: LayerMatch, other: LayerMatch | None) -> LayerMatch:
     return replace(layer, **details) if details else layer
 
 
+def with_portal_details(layer: LayerMatch, portal: LayerMatch | None) -> LayerMatch:
+    """``with_details`` for the portal catalog, whose feature type also
+    replaces one the layer already has (portal values keep priority)."""
+
+    if portal is None:
+        return layer
+    if portal.feature_type:
+        layer = replace(layer, feature_type=portal.feature_type)
+        if portal.feature_ns:
+            layer = replace(layer, feature_ns=portal.feature_ns)
+    return with_details(layer, portal)
+
+
 @dataclass
 class ActionMatch:
     action_type: str

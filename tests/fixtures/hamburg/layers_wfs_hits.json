@@ -1,0 +1,84 @@
+[
+ {
+  "id": "753",
+  "name": "Kindertagesstätten",
+  "url": "https://geodienste.hamburg.de/HH_WFS_KitaEinrichtung",
+  "typ": "WFS",
+  "featureType": "KitaEinrichtungen",
+  "outputFormat": "XML",
+  "version": "1.1.0",
+  "featureNS": "http://www.deegree.org/app",
+  "featurePrefix": "app",
+  "gfiAttributes": "ignore",
+  "gfiTheme": "default",
+  "layerAttribution": "nicht vorhanden",
+  "legendURL": "",
+  "datasets": [
+   {
+    "md_name": "Kita Einrichtungen Hamburg",
+    "keywords": [
+     "opendata",
+     "Kinder",
+     "frühkindliche",
+     "Erziehung",
+     "SOCI",
+     "REGI",
+     "Hamburgisches Transparenzgesetz (HmbTG)",
+     "Kindertagesstätte",
+     "hmbtg_09_geodaten",
+     "Geodaten",
+     "hmbtg"
+    ],
+    "description": "Dargestellt werden die Kitas (Kindertagesstätten) inklusive der im Kita-Gutscheinsystem angebotenen Leistungsarten sowie die Anzahl der betreuten Kinder zum jährlichen Stichtag 01. März und der Angabe der pädagogischen Fläche in Quadratmetern (m²)."
+   }
+  ],
+  "urlIsVisible": true
+ },
+ {
+  "id": "12868",
+  "name": "Stammdaten Sportstätten Hamburg",
+  "url": "https://geodienste.hamburg.de/HH_WFS_Sportstaetten",
+  "typ": "WFS",
+  "featureType": "sportstaetten",
+  "outputFormat": "XML",
+  "version": "1.1.0",
+  "featureNS": "https://registry.gdi-de.org/id/de.hh.up",
+  "featurePrefix": "de.hh.up",
+  "gfiAttributes": {
+   "einrichtung": "Einrichtung",
+   "vereinsname": "Besitzer",
+   "name": "Name",
+   "typ_zusammen": "Anlagentyp",
+   "bezirk": "Bezirk",
+   "stadtteil": "Stadtteil",
+   "adresse": "Adresse",
+   "segmente": "Anlagenbestandteil",
+   "beleg_links": "Belegungsplan",
+   "baujahr": "Baujahr",
+   "traegergruppe": "Trägergruppe"
+  },
+  "gfiTheme": "default",
+  "layerAttribution": "nicht vorhanden",
+  "legendURL": "",
+  "datasets": [
+   {
+    "md_name": "Stammdaten Hamburger Sportstätten",
+    "keywords": [
+     "Bezirkliche Sportstätten",
+     "Schulsportstätten",
+     "Vereinssportstätten",
+     "opendata",
+     "EDUC",
+     "Behörde",
+     "Landesbehörde",
+     "Öffentliche Einrichtung",
+     "hmbtg_09_geodaten",
+     "Geodaten",
+     "hmbtg"
+    ],
+    "description": "Der Datensatz enthält die Stammdaten Hamburger Sportstätten.\nFür jede Sportstätte Hamburg werden dargestellt:\n\n- Name\n- Adresse (Straße, Hausnummer, PLZ, Ort, Geoposition)\n- Träger\n- Ausstattungsmerkmale (derzeit nur bei bezirklichen Sportplätzen)"
+   }
+  ],
+  "urlIsVisible": true
+ }
+]
