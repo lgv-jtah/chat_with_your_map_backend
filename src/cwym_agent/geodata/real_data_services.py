@@ -61,6 +61,7 @@ from cwym_agent.geodata.types import (
 )
 from cwym_agent.geodata.tier1 import LoadedDataset, Tier1Analyzer, category_values, load_datasets
 from cwym_agent.geodata.udp_analysis import UdpAnalysisClient
+from cwym_agent.geodata.wfs_capabilities import WfsFeatureTypeResolver
 from cwym_agent.llm.qwen3_client import Qwen3Client
 
 logger = logging.getLogger(__name__)
@@ -193,7 +194,9 @@ class RealDataServices:
             profile.named_areas,
         )
         self.layer_search = layer_search or LayerSearchService(
-            build_layer_catalog_source(profile.layer_catalog, self.settings, http_client), self.settings
+            build_layer_catalog_source(profile.layer_catalog, self.settings, http_client),
+            self.settings,
+            feature_types=WfsFeatureTypeResolver(self.settings, http_client or httpx.Client(timeout=self.settings.timeout)),
         )
         self.llm = llm if llm is not None else Qwen3Client()
         self.filter_agent = filter_agent or FilterAgent(profile.prompt.area_terms, self.settings, llm=self.llm)
@@ -271,6 +274,13 @@ class RealDataServices:
 
         get = getattr(self.layer_search, "get", None)
         return get(layer_id) if callable(get) else None
+
+    def complete_layer(self, layer: LayerMatch) -> LayerMatch:
+        """The layer with the WFS feature type its service reveals (a
+        search double without ``complete`` changes nothing)."""
+
+        complete = getattr(self.layer_search, "complete", None)
+        return complete(layer) if callable(complete) else layer
 
     def describe_layers(self, layer_ids: list[str], catalog: LayerCatalog | None = None) -> dict[str, LayerHint]:
         """Field hints of the active layers, for the planning prompt."""

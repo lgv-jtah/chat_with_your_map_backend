@@ -15,6 +15,7 @@ whole extra service just for this.
 
 import logging
 from collections.abc import Collection
+from dataclasses import replace
 
 from haystack import Document, Pipeline
 from haystack.components.joiners import DocumentJoiner
@@ -29,6 +30,7 @@ from haystack_integrations.components.rankers.sentence_transformers import Sente
 from cwym_agent.geodata.interfaces import LayerCatalogSource
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import LayerMatch
+from cwym_agent.geodata.wfs_capabilities import WfsFeatureTypeResolver
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,8 @@ def _match_from_meta(meta: dict, confidence: float) -> LayerMatch:
         typ=meta.get("typ"),
         url=meta.get("url"),
         collection=meta.get("collection"),
+        feature_type=meta.get("feature_type"),
+        feature_ns=meta.get("feature_ns"),
     )
 
 
@@ -64,6 +68,7 @@ class LayerSearchService:
         source: LayerCatalogSource | None = None,
         settings: GeodataSettings | None = None,
         documents: list[Document] | None = None,
+        feature_types: WfsFeatureTypeResolver | None = None,
     ):
         """
         :param source: where the catalog comes from (fetched on warm-up).
@@ -76,6 +81,7 @@ class LayerSearchService:
             raise ValueError("LayerSearchService needs a catalog source or documents")
         self.source = source
         self.settings = settings or GeodataSettings()
+        self._feature_types = feature_types
         self._preloaded_documents = documents
         self._pipeline: Pipeline | None = None
         self._by_id: dict[str, dict] = {}
@@ -186,7 +192,21 @@ class LayerSearchService:
         carry. Only known after ``warm_up``."""
 
         meta = self._by_id.get(layer_id)
-        return _match_from_meta(meta, 1.0) if meta is not None else None
+        return self.complete(_match_from_meta(meta, 1.0)) if meta is not None else None
+
+    def complete(self, match: LayerMatch) -> LayerMatch:
+        """A WFS layer without a feature type, completed from its
+        service's GetCapabilities (one request per service, cached). Not
+        done in ``search`` - that would hit the service for every
+        candidate."""
+
+        if self._feature_types is None or match.typ != "WFS" or not match.url or match.feature_type:
+            return match
+        hint = (self._by_id.get(match.layer_id) or {}).get("feature_type_hint")
+        info = self._feature_types.resolve(match.url, match.name, hint)
+        if info is None:
+            return match
+        return replace(match, feature_type=info.name, feature_ns=match.feature_ns or info.namespace)
 
     def resolve_layer(self, query: str) -> LayerMatch | None:
         """Return the single best-matching layer for ``query``, if any."""

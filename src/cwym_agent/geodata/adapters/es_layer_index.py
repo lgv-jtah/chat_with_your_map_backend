@@ -79,6 +79,29 @@ class EsLayerIndexSource:
         return documents
 
 
+def _feature_type_from_source(source: dict) -> tuple[str | None, str | None]:
+    """The WFS feature type (without prefix) and namespace of a layer entry.
+
+    ``layers`` is only trusted when it names a single type; it may carry a
+    prefix ("gsm_wfs:foo")."""
+
+    if source.get("typ") != "WFS":
+        return None, None
+    name = source.get("featureType") or _single_layer(source)
+    if not name:
+        return None, None
+    return name.rsplit(":", 1)[-1], source.get("featureNS") or None
+
+
+def _single_layer(source: dict) -> str | None:
+    layers = source.get("layers")
+    if isinstance(layers, list):
+        layers = layers[0] if len(layers) == 1 else None
+    if isinstance(layers, str) and layers.strip() and "," not in layers:
+        return layers.strip()
+    return None
+
+
 def _hit_to_document(source: dict) -> Document | None:
     layer_id = source.get("id")
     layer_name = source.get("name")
@@ -110,6 +133,9 @@ def _hit_to_document(source: dict) -> Document | None:
 
     content = "\n".join(content_parts)
 
+    feature_type, feature_ns = _feature_type_from_source(source)
+    layer_hint = _single_layer(source)
+
     return Document(
         content=content,
         meta={
@@ -118,6 +144,9 @@ def _hit_to_document(source: dict) -> Document | None:
             "typ": source.get("typ"),
             "url": source.get("url"),
             "collection": source.get("collection"),
+            "feature_type": feature_type,
+            "feature_ns": feature_ns,
+            "feature_type_hint": layer_hint.rsplit(":", 1)[-1] if layer_hint and not source.get("featureType") else None,
             "short_description": short_description,
         },
     )

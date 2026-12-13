@@ -49,3 +49,10 @@ Harthof and in the single Stadtbezirk Milbertshofen-Am Hart, so no recorded
 building is outside; the local outline check is tested with a small box.
 Expected numbers in `test_munich_tier1.py` are literals counted from these
 25 features.
+
+## WFS feature type lookup (CHAT-45)
+
+```
+curl -s 'https://geoportal.muenchen.de/search/portal.ascend_harthof/_search?q=*:*&size=100'   # layers_wfs_hit.json: _source of gsm:ascend_gebaeude_gfi (no WFS-typed hit exists; has layers+url)
+curl -s 'https://geoportal.muenchen.de/geoserver/gsm_wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetCapabilities'   # wfs_capabilities_geoserver.xml, trimmed to 3 of 25 FeatureTypes
+```
