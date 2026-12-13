@@ -44,6 +44,7 @@ import httpx
 from shapely.geometry import shape
 from shapely.prepared import prep
 
+from cwym_agent.geodata.http_retry import send_with_retry
 from cwym_agent.geodata.portal_catalog_resolver import name_key
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import FilterCondition, FilterResult, LayerMatch, LocationMatch
@@ -307,8 +308,11 @@ class FilterAgent:
             return None
 
         try:
-            response = self._client.get(
+            response = send_with_retry(
+                self._client,
+                "GET",
                 f"{api_url}/collections/{layer.collection}/items",
+                retry_404=True,
                 params={
                     "filter": " AND ".join(clauses),
                     "filter-lang": "cql2-text",

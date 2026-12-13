@@ -357,3 +357,92 @@ class TestOutputFormatFallback:
             "features": [],
         }
         assert formats == ["geo+json", "json"]
+
+
+def _flaky_client(outcomes: list, calls: list[httpx.Request], ok) -> WfsClient:
+    """Fails with the given outcomes (status or exception) first, then answers via ``ok``."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) <= len(outcomes):
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return httpx.Response(outcome, text="<ows:ExceptionReport/>")
+        return ok(request)
+
+    return WfsClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0))
+
+
+def _geojson(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"type": "FeatureCollection", "features": [_feature(a=1)]})
+
+
+class TestTransientRetries:
+    def test_get_feature_404_then_data(self, no_retry_sleep):
+        calls: list[httpx.Request] = []
+        client = _flaky_client([404], calls, _geojson)
+
+        assert client._post("http://x/wfs", build_get_feature("t", _NS, "", 5)) is not None
+        assert len(calls) == 2 and no_retry_sleep == [0.75]
+
+    def test_get_feature_503_twice_is_none(self):
+        calls: list[httpx.Request] = []
+        client = _flaky_client([503, 503], calls, _geojson)
+
+        assert client._post("http://x/wfs", build_get_feature("t", _NS, "", 5)) is None
+        assert len(calls) == 2
+
+    def test_format_fallback_unchanged(self, no_retry_sleep):
+        calls: list[httpx.Request] = []
+        client = _flaky_client([400], calls, _geojson)
+
+        assert client._post("http://x/wfs", build_get_feature("t", _NS, "", 5)) is not None
+        assert len(calls) == 2 and no_retry_sleep == []
+        assert "geo+json" in calls[0].content.decode() and "geo+json" not in calls[1].content.decode()
+
+    def test_format_fallback_with_transient_failure(self, no_retry_sleep):
+        calls: list[httpx.Request] = []
+        client = _flaky_client([400, 503], calls, _geojson)
+
+        assert client._post("http://x/wfs", build_get_feature("t", _NS, "", 5)) is not None
+        assert len(calls) == 3 and no_retry_sleep == [0.75]
+
+    def test_count_503_then_hits(self):
+        def ok(request):
+            return httpx.Response(200, text='<wfs:FeatureCollection numberMatched="7"/>')
+
+        client = _flaky_client([503], [], ok)
+
+        assert client.count("http://x/wfs", "t", _NS, "") == 7
+
+    def test_schema_describe_timeout_then_success(self):
+        def ok(request):
+            if request.method == "GET":
+                return httpx.Response(200, text=_XSD)
+            return _geojson(request)
+
+        client = _flaky_client([httpx.ReadTimeout("slow")], [], ok)
+
+        assert client.schema("http://x/wfs", "staatliche_schulen") is not None
+
+    def test_schema_sample_404_then_examples(self):
+        calls: list[httpx.Request] = []
+
+        def ok(request):
+            if request.method == "GET":
+                return httpx.Response(200, text=_XSD)
+            return httpx.Response(
+                200, json={"type": "FeatureCollection", "features": [_feature(schulname="A"), _feature(schulname="B")]}
+            )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            if request.method == "POST" and sum(c.method == "POST" for c in calls) == 1:
+                return httpx.Response(404)
+            return ok(request)
+
+        client = WfsClient(http_client=httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0))
+        schema = client.schema("http://x/wfs", "staatliche_schulen")
+
+        assert schema is not None and schema.examples.get("schulname") == ["A", "B"]

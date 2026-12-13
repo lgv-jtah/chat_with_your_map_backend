@@ -23,6 +23,7 @@ from collections.abc import Collection, Mapping
 
 import httpx
 
+from cwym_agent.geodata.http_retry import send_with_retry
 from cwym_agent.geodata.types import LocationMatch, bbox_of
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,9 @@ class EsAddrSearchGeocoder:
         }
 
         try:
-            response = self._client.get(
+            response = send_with_retry(
+                self._client,
+                "GET",
                 self.url,
                 params={
                     "source": json.dumps(source_params),

@@ -213,3 +213,34 @@ class TestWfsSource:
         result = _wfs(_FakeWfs(), _SETTINGS).fetch([], None, True)
 
         assert (result.complete, result.reason) == (False, "too_many")
+
+
+class TestTransientRetries:
+    def test_page_503_then_ok_is_complete(self):
+        server = _FakeOaf()
+        failures = [503]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if failures:
+                return httpx.Response(failures.pop())
+            return server.handler(request)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0)
+        source = OafSource("https://api.example", "b", _QUERYABLES, "geom", ATTRS, client, _SETTINGS)
+
+        result = source.fetch([], None, False)
+
+        assert result.complete and result.total == 12
+
+    def test_failing_twice_is_service_error(self):
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(503)
+
+        client = httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0)
+        source = OafSource("https://api.example", "b", _QUERYABLES, "geom", ATTRS, client, _SETTINGS)
+
+        assert source.fetch([], None, True).reason == "service_error"
+        assert len(calls) == 2

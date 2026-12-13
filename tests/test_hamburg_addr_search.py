@@ -293,3 +293,32 @@ class TestAmbiguousAreas:
         )
 
         assert resolver.search("Hoheluft").alternatives == []
+
+
+class TestTransientRetries:
+    def test_remote_protocol_error_once_then_match(self):
+        calls: list[int] = []
+        hit = _hit("Wandsbek", 10.11, 53.64, "District", 58.3)
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            if len(calls) == 1:
+                raise httpx.RemoteProtocolError("disconnected")
+            return httpx.Response(200, json={"hits": {"hits": [hit]}})
+
+        geocoder = _geocoder(httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0))
+
+        assert geocoder.search("Wandsbek") is not None
+        assert len(calls) == 2
+
+    def test_404_not_retried(self):
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(404)
+
+        geocoder = _geocoder(httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0))
+
+        assert geocoder.search("Wandsbek") is None
+        assert len(calls) == 1

@@ -23,6 +23,7 @@ import httpx
 from shapely.geometry import mapping, shape
 from shapely.ops import unary_union
 
+from cwym_agent.geodata.http_retry import send_with_retry
 from cwym_agent.geodata.portal_catalog_resolver import name_key
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,9 @@ class OgcApiFeaturesBoundaries:
 
     def _get(self, path: str, params: dict) -> dict | None:
         try:
-            response = self._client.get(f"{self.url}/collections/{path}", params=params)
+            response = send_with_retry(
+                self._client, "GET", f"{self.url}/collections/{path}", retry_404=True, params=params
+            )
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError) as exc:

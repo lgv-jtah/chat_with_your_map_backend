@@ -400,3 +400,37 @@ class TestFilterAgentFilter:
         agent = FilterAgent(_AREA_TERMS, llm=_mock_llm(reply), http_client=client)
 
         assert agent.filter("query", _OAF_LAYER) is None
+
+
+class TestTransientRetries:
+    def test_items_404_then_result(self):
+        items = [0]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "queryables" in str(request.url):
+                return httpx.Response(200, json=_QUERYABLES)
+            items[0] += 1
+            if items[0] == 1:
+                return httpx.Response(404)
+            return httpx.Response(
+                200, json={"type": "FeatureCollection", "numberMatched": 1, "features": [{"type": "Feature", "properties": {}}]}
+            )
+
+        client = httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0)
+        reply = json.dumps([{"field": "betten", "operator": "gt", "value": 1}])
+        agent = FilterAgent(_AREA_TERMS, llm=_mock_llm(reply), http_client=client)
+
+        assert agent.filter("query", _OAF_LAYER) is not None
+        assert items[0] == 2
+
+    def test_queryables_404_not_retried(self):
+        calls: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(1)
+            return httpx.Response(404)
+
+        cache = QueryablesCache(GeodataSettings(), http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+        assert cache.get("https://api.example/x", "coll") is None
+        assert len(calls) == 1

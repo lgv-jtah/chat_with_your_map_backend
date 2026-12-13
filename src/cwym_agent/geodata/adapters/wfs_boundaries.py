@@ -19,6 +19,7 @@ from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
 from cwym_agent.geodata.adapters.ogc_api_features import _CACHE_TTL, _SIMPLIFY_TOLERANCE
+from cwym_agent.geodata.http_retry import send_with_retry
 from cwym_agent.geodata.portal_catalog_resolver import name_key
 
 logger = logging.getLogger(__name__)
@@ -88,8 +89,11 @@ class WfsBoundaries:
             return cached[1]
 
         try:
-            response = self._client.get(
+            response = send_with_retry(
+                self._client,
+                "GET",
                 self.url,
+                retry_404=True,
                 params={
                     "service": "WFS",
                     "version": "2.0.0",
