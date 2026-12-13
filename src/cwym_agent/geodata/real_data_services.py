@@ -31,8 +31,11 @@ earlier pipeline testing), so:
 """
 
 import logging
+import contextvars
 import re
+import unicodedata
 from collections.abc import Collection
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Any
 
@@ -94,14 +97,42 @@ _DATASET_HINT_SENTENCE = (
 
 _QUERY_EXPANSION_PROMPT_TEMPLATE = (
     "Du hilfst dabei, für eine Nutzeranfrage passende Suchbegriffe für "
-    "{city_genitive} offiziellen Geodaten-Katalog zu finden. Nenne bis zu 3 "
-    "mögliche offizielle Bezeichnungen, Markennamen oder Fachbegriffe, "
-    "unter denen ein passender Datensatz dort tatsächlich geführt sein "
-    "könnte (z.B. \"{official_term}\" für \"{term}\", weil "
-    "{official_term_reason} offiziell so heißt). Antworte NUR mit "
+    "{city_genitive} offiziellen Geodaten-Katalog zu finden. Überlege, unter "
+    "welchem Namen das gesuchte Angebot in {city} tatsächlich katalogisiert "
+    "ist: die offizielle Bezeichnung, ein örtlicher Eigenname, der Marken- "
+    "oder Systemname des Betreibers oder ein Fachbegriff - nicht bloß ein "
+    "Synonym der Anfrage. Nenne bis zu 3 solche Begriffe, den "
+    "wahrscheinlichsten zuerst (z.B. \"{official_term}\" für \"{term}\", "
+    "weil {official_term_reason} offiziell so heißt). Antworte NUR mit "
     "den Begriffen, kommagetrennt, ohne weitere Erklärung.\n\n"
     "Anfrage: {query}"
 )
+
+_EXPANSION_SPLIT = re.compile(r"[,\n]")
+_LIST_MARKER = re.compile(r"^\s*(\d+[.)]|[-*•])\s*")
+_QUOTES = " \t\"'„“”`*"
+_EXPANSION_FORBIDDEN = set(":?!—()")
+_EXPANSION_MAX_CHARS = 50
+_EXPANSION_MAX_WORDS = 5
+
+
+def _sanitize_expansion(reply: str) -> list[str]:
+    """Terms of one expansion reply. Replies that ramble (reasoning leaking
+    into the answer, other scripts, sentences) yield nothing for that part
+    instead of polluting the catalog search."""
+
+    terms: list[str] = []
+    for part in _EXPANSION_SPLIT.split(reply):
+        term = _LIST_MARKER.sub("", part.strip()).strip(_QUOTES)
+        term = term.removesuffix(".").strip(_QUOTES)
+        if not term or len(term) > _EXPANSION_MAX_CHARS or len(term.split()) > _EXPANSION_MAX_WORDS:
+            continue
+        if any(c in _EXPANSION_FORBIDDEN for c in term):
+            continue
+        if any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in term):
+            continue
+        terms.append(term)
+    return terms
 
 
 def _format_candidates(candidates: list[LayerMatch]) -> str:
@@ -330,22 +361,49 @@ class RealDataServices:
         example = self.profile.prompt.layer_example
         prompt = _QUERY_EXPANSION_PROMPT_TEMPLATE.format(
             query=query,
+            city=self.profile.name,
             city_genitive=self.profile.prompt.city_genitive,
             official_term=example.official_term,
             term=example.term,
             official_term_reason=example.official_term_reason,
         )
 
+        samples = self.settings.layer_expansion_samples
+        if samples <= 1:
+            replies = [self._expansion_reply(prompt)]
+        else:
+            # Worker threads do not inherit the run trace ContextVar, so each
+            # task runs in its own copy of the caller's context.
+            with ThreadPoolExecutor(max_workers=samples, thread_name_prefix="layer-expansion") as pool:
+                futures = [
+                    pool.submit(contextvars.copy_context().run, self._expansion_reply, prompt)
+                    for _ in range(samples)
+                ]
+                replies = [future.result() for future in futures]
+        return self._merge_expansions(replies, query)
+
+    def _expansion_reply(self, prompt: str) -> str | None:
         try:
-            reply = self.llm.generate(
+            return self.llm.generate(
                 prompt, max_tokens=self.settings.layer_llm_max_tokens, label="layer_query_expansion"
             )
         except Exception:
             logger.warning("Layer query expansion LLM call failed", exc_info=True)
-            return []
+            return None
 
-        terms = [term.strip() for term in reply.split(",")]
-        return [term for term in terms if term]
+    def _merge_expansions(self, replies: list[str | None], query: str) -> list[str]:
+        """Interleaves the samples' terms (every sample's best term first),
+        without duplicates or the query itself, up to the configured cap."""
+
+        per_sample = [_sanitize_expansion(reply) for reply in replies if reply]
+        seen = {query.casefold()}
+        merged: list[str] = []
+        for rank in range(max((len(terms) for terms in per_sample), default=0)):
+            for terms in per_sample:
+                if rank < len(terms) and terms[rank].casefold() not in seen:
+                    seen.add(terms[rank].casefold())
+                    merged.append(terms[rank])
+        return merged[: self.settings.layer_expansion_max_terms]
 
     def _select_layer_with_llm(
         self, query: str, candidates: list[LayerMatch], with_dataset_hint: bool = False

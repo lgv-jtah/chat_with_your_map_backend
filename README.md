@@ -126,6 +126,8 @@ Qwen3Settings` and `cwym_agent.geodata.settings.GeodataSettings`):
 | `CWYM_LAYER_FETCH_RETRIES` | `5` | Retry attempts for the layer catalog fetch (this endpoint is intermittently flaky - some requests time out while others succeed in under a second) |
 | `CWYM_LAYER_FETCH_RETRY_BACKOFF` | `2` | Seconds to wait between layer catalog fetch retries |
 | `CWYM_LAYER_LLM_MAX_TOKENS` | `2048` | Token budget for the layer expansion/disambiguation LLM calls |
+| `CWYM_LAYER_EXPANSION_SAMPLES` | `1` | Number of parallel LLM samples for the layer query expansion; their terms are merged round-robin. Values above 1 are an option only: in the CHAT-42 measurement 3 samples did not improve layer resolution but roughly doubled the p90 latency |
+| `CWYM_LAYER_EXPANSION_MAX_TERMS` | `6` | Maximum number of expansion terms searched per layer query |
 | `CWYM_LAYER_FIELDS_TIMEOUT` | `3.0` | Seconds planning waits for an active layer's field hints (fields and category values shown to the planner) before falling back to the layer name; the fetch continues in the background and fills the cache |
 | `CWYM_LAYER_FIELDS_SAMPLE` | `1000` | Features sampled from an OAF layer to find category values for the planner's field hints; smaller samples can miss values (200 missed "Gymnasien") |
 | `CWYM_LAYER_FIELDS_MAX_LAYERS` | `5` | Max active layers that get field hints; further active layers are listed by name only |

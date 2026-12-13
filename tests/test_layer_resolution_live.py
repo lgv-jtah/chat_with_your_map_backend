@@ -7,13 +7,21 @@ often the intended layer is found. Needs ``CWYM_LIVE_TESTS=1`` and
 ``$CWYM_MEASURE_OUT`` (default ``/tmp/opencode/chat38_measure_<label>.json``,
 label from ``CWYM_MEASURE_LABEL``).
 
-Only the school queries are asserted; the other queries are regression
-checks that are reported, not asserted.
+The school queries (strict layer >= 19/20) and "Fahrradstationen"
+(StadtRAD >= 2/10) are asserted; the other queries are regression checks that
+are reported, not asserted. The Fahrradstationen rate is measured at 11/30
+for main and 19/30 for this change (strict StadtRAD-Stationen layer); the
+threshold of 2/10 fails falsely in about 1% of runs at p=0.5 and only
+guards against the layer not being found at all. Latency of
+``resolve_layer`` (median, p90) is printed per query and written to the JSON;
+it includes queueing, as the retrieval is serialised across the worker threads.
 """
 
 import json
 import os
+import statistics
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +39,7 @@ pytestmark = pytest.mark.skipif(
 
 _RUNS = 10
 _SCHOOL_QUERIES = ["alle Schulen anzeigen", "Wo finde ich alle Schulen?"]
-_REGRESSION_QUERIES = ["Krankenhäuser", "Kitas", "Fahrradstationen"]
+_REGRESSION_QUERIES = ["Krankenhäuser", "Kitas", "Fahrradstationen", "Fahrradluftstationen", "Bike + Ride"]
 
 
 def _name(layer: LayerMatch | None) -> str:
@@ -62,7 +70,10 @@ _CLASSIFIERS: dict[str, Callable[[LayerMatch | None], str]] = {
     **{query: _classify_school for query in _SCHOOL_QUERIES},
     "Krankenhäuser": _hit_classifier(lambda n: "krankenh" in n),
     "Kitas": _hit_classifier(lambda n: ("kita" in n or "kinder" in n) and "niedersachsen" not in n and "schleswig" not in n),
-    "Fahrradstationen": _hit_classifier(lambda n: "stadtrad" in n),
+    "Fahrradstationen": _hit_classifier(lambda n: "stadtrad-stationen" in n),
+    # Negative checks: a query naming an existing layer keeps that layer.
+    "Fahrradluftstationen": _hit_classifier(lambda n: "fahrradluft" in n),
+    "Bike + Ride": _hit_classifier(lambda n: "bike" in n and "ride" in n),
 }
 
 
@@ -87,9 +98,22 @@ def test_layer_resolution_measurement(real_data_services: RealDataServices) -> N
     queries = _SCHOOL_QUERIES + _REGRESSION_QUERIES
     jobs = [query for query in queries for _ in range(_RUNS)]
 
-    with ThreadPoolExecutor(6) as pool:
-        layers = list(pool.map(real_data_services.resolve_layer, jobs))
+    def timed_resolve(query: str) -> tuple[LayerMatch | None, float]:
+        started = time.monotonic()
+        layer = real_data_services.resolve_layer(query)
+        return layer, time.monotonic() - started
 
+    with ThreadPoolExecutor(6) as pool:
+        timed = list(pool.map(timed_resolve, jobs))
+    layers = [layer for layer, _ in timed]
+    durations: dict[str, list[float]] = {query: [] for query in queries}
+    for query, (_, seconds) in zip(jobs, timed):
+        durations[query].append(seconds)
+
+    latency = {
+        q: {"median_s": statistics.median(d), "p90_s": statistics.quantiles(d, n=10)[-1]}
+        for q, d in durations.items()
+    }
     counts: dict[str, Counter[str]] = {query: Counter() for query in queries}
     names: dict[str, list[str | None]] = {query: [] for query in queries}
     for query, layer in zip(jobs, layers):
@@ -99,17 +123,21 @@ def test_layer_resolution_measurement(real_data_services: RealDataServices) -> N
     labels = {q: ("strict", "any", "none", "wrong") if q in _SCHOOL_QUERIES else ("hit", "none", "wrong") for q in queries}
     for query in queries:
         cells = "/".join(str(counts[query][label]) for label in labels[query])
-        print(f"{query}: {cells} ({'/'.join(labels[query])})")
+        print(
+            f"{query}: {cells} ({'/'.join(labels[query])}); "
+            f"latency median {latency[query]['median_s']:.1f}s p90 {latency[query]['p90_s']:.1f}s"
+        )
 
     label = os.environ.get("CWYM_MEASURE_LABEL", "run")
     out_path = os.environ.get("CWYM_MEASURE_OUT", f"/tmp/opencode/chat38_measure_{label}.json")
     with open(out_path, "w", encoding="utf-8") as out:
         json.dump(
-            {q: {"counts": dict(counts[q]), "names": names[q]} for q in queries}, out, ensure_ascii=False, indent=2
+            {q: {"counts": dict(counts[q]), "names": names[q], **latency[q]} for q in queries}, out, ensure_ascii=False, indent=2
         )
 
     strict = sum(counts[query]["strict"] for query in _SCHOOL_QUERIES)
     assert strict >= 19, f"strict school layer found in only {strict} of {len(_SCHOOL_QUERIES) * _RUNS} resolutions"
+    assert counts["Fahrradstationen"]["hit"] >= 2, f"StadtRAD found in only {counts['Fahrradstationen']['hit']}/{_RUNS}"
 
 
 _MUNICH_QUERIES = [
