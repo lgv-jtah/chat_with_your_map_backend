@@ -32,6 +32,7 @@ import httpx
 from cwym_agent.city_profile import AttributeConfig
 from cwym_agent.geodata.analysis import parse_number
 from cwym_agent.geodata.filter_agent import _boundary_to_wkt, _condition_to_cql2, _envelope, _inside
+from cwym_agent.geodata.http_retry import send_with_retry
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import FilterCondition
 from cwym_agent.geodata.wfs_filter import WfsClient, WfsSchema, boundary_to_gml, build_filter, condition_to_fes
@@ -206,7 +207,7 @@ class OafSource:
 
     def _get(self, url: str, params: dict | None) -> dict | None:
         try:
-            response = self._client.get(url, params=params)
+            response = send_with_retry(self._client, "GET", url, retry_404=True, params=params)
             response.raise_for_status()
             return response.json()
         except (httpx.HTTPError, ValueError) as exc:

@@ -117,3 +117,19 @@ def test_collection_outline_unions_all_features():
 
     assert outline["type"] == "MultiPolygon"
     assert len(outline["coordinates"]) == 2
+
+
+def test_outline_recovers_after_one_503():
+    requests: list = []
+    failed = []
+    inner = _handler(requests)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if not failed:
+            failed.append(1)
+            return httpx.Response(503)
+        return inner(request)
+
+    client = httpx.Client(transport=httpx.MockTransport(handle), timeout=10.0)
+
+    assert _boundaries(client).outline("Hamburg-Harburg", "bezirk") is not None

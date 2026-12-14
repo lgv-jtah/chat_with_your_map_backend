@@ -38,6 +38,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 import httpx
 
+from cwym_agent.geodata.http_retry import TRANSIENT_STATUSES, send_with_retry
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.geodata.types import FilterCondition
 
@@ -258,8 +259,11 @@ class WfsClient:
             return cached[1]
 
         try:
-            response = self._client.get(
+            response = send_with_retry(
+                self._client,
+                "GET",
                 url,
+                retry_404=True,
                 params={
                     "SERVICE": "WFS",
                     "VERSION": "2.0.0",
@@ -309,8 +313,11 @@ class WfsClient:
 
     def _count(self, url: str, feature_type: str, namespace: str, filter_xml: str) -> int | None:
         try:
-            response = self._client.post(
+            response = send_with_retry(
+                self._client,
+                "POST",
                 url,
+                retry_404=True,
                 content=build_get_feature(feature_type, namespace, filter_xml, 0, hits=True),
                 headers={"Content-Type": "text/xml"},
             )
@@ -327,10 +334,22 @@ class WfsClient:
         with the plain JSON format."""
 
         try:
-            response = self._client.post(url, content=body, headers={"Content-Type": "text/xml"})
-            if response.status_code >= 400 and _GEO_JSON_FORMAT in body:
-                response = self._client.post(
-                    url, content=body.replace(_GEO_JSON_FORMAT, _JSON_FORMAT), headers={"Content-Type": "text/xml"}
+            response = send_with_retry(
+                self._client, "POST", url, retry_404=True, content=body, headers={"Content-Type": "text/xml"}
+            )
+            # transient statuses were already retried; the format is not the problem
+            if (
+                response.status_code >= 400
+                and response.status_code not in TRANSIENT_STATUSES
+                and _GEO_JSON_FORMAT in body
+            ):
+                response = send_with_retry(
+                    self._client,
+                    "POST",
+                    url,
+                    retry_404=True,
+                    content=body.replace(_GEO_JSON_FORMAT, _JSON_FORMAT),
+                    headers={"Content-Type": "text/xml"},
                 )
             response.raise_for_status()
             return response.json()

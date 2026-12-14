@@ -65,7 +65,7 @@ def test_failure_is_none_and_not_cached():
 
     assert source.outline("Nord", "area") is None
     assert source.outline("Nord", "area") is None
-    assert len(requests) == 2
+    assert len(requests) == 4  # each outline call retries once
 
 
 def test_outline_is_cached():
@@ -81,3 +81,20 @@ def test_collection_outline_of_an_empty_collection_is_none():
     source, _ = _boundaries([])
 
     assert source.collection_outline("ns:areas") is None
+
+
+def test_outline_recovers_after_one_transient_failure():
+    calls: list[int] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json={"features": [_feature("Nord", 0)]})
+
+    source = WfsBoundaries(
+        "http://x/wfs", {"area": ("ns:areas", "n")}, httpx.Client(transport=httpx.MockTransport(handler), timeout=10.0)
+    )
+
+    assert source.outline("Nord", "area") is not None
+    assert len(calls) == 2
