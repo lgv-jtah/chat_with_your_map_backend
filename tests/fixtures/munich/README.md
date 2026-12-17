@@ -56,3 +56,5 @@ Expected numbers in `test_munich_tier1.py` are literals counted from these
 curl -s 'https://geoportal.muenchen.de/search/portal.ascend_harthof/_search?q=*:*&size=100'   # layers_wfs_hit.json: _source of gsm:ascend_gebaeude_gfi (no WFS-typed hit exists; has layers+url)
 curl -s 'https://geoportal.muenchen.de/geoserver/gsm_wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetCapabilities'   # wfs_capabilities_geoserver.xml, trimmed to 3 of 25 FeatureTypes
 ```
+
+`../munich_portal_layer_ids.json` (CHAT-50): all layer ids (17, incl. base maps) of the `layerConfig` (`baselayer` and `subjectlayer` elements, in order) of the Munich ASCEND portal `munich/ascend-assistant/masterportal/portal/ascend_harthof/config.json`.

@@ -12,3 +12,5 @@ curl -s 'https://geodienste.hamburg.de/MRH_WFS_Erreichbarkeitsanalysen_Soziale_I
 
 The Hamburg WFS hits carry `featureType` and `featureNS` (no `layers`); the namespace prefix
 (`de.hh.up`) is declared on the `Name` element in the deegree capabilities.
+
+`../hamburg_test_portal_layer_ids.json` (CHAT-50): all layer ids (30, incl. base maps, group members and `27764`) of the `layerConfig` (`baselayer` and `subjectlayer` elements, id lists flattened, in order) of the Hamburg test portal `chat_with_your_map_portal/config.json`.

@@ -15,6 +15,22 @@ threshold of 2/10 fails falsely in about 1% of runs at p=0.5 and only
 guards against the layer not being found at all. Latency of
 ``resolve_layer`` (median, p90) is printed per query and written to the JSON;
 it includes queueing, as the retrieval is serialised across the worker threads.
+
+CHAT-50 measured resolution scoped to a portal's layer ids (as in production,
+where ``allowed_layer_ids`` is the portal catalog) with main's code, 6
+concurrent workers:
+
+- scoped to the Hamburg test portal (30 ids): "Fahrradstationen" 30/30 StadtRAD
+  (asserted >= 27); schools 20/20 strict, Krankenhäuser 10/10, "Bike + Ride"
+  10/10 (latency p50 71s, p90 123s under concurrency).
+- unscoped "Fahrradstationen", 30 runs: 19-22/30 (the spread is noise).
+- scoped to the Munich ASCEND portal (17 ids): 25/25 resolve to a layer of the
+  buildings dataset.
+
+Conclusion: scoping to the portal's layers makes the colloquial term resolve
+reliably. Offering the portal's layer names in the disambiguation prompt and
+reserving candidate slots for the best expansion hit gave no gain (the block
+was never picked, 0/245) and were dropped.
 """
 
 import json
@@ -25,6 +41,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -77,12 +94,15 @@ _CLASSIFIERS: dict[str, Callable[[LayerMatch | None], str]] = {
 }
 
 
-@pytest.fixture(scope="module")
-def real_data_services() -> RealDataServices:
-    service = RealDataServices(load_profile("hamburg"))
-    service.warm_up()
-    # The retrieval pipeline is not known to be thread-safe, so only the
-    # (slow, network-bound) LLM calls run concurrently.
+_FIXTURES = Path(__file__).parent / "fixtures"
+_HAMBURG_PORTAL_IDS: list[str] = json.loads((_FIXTURES / "hamburg_test_portal_layer_ids.json").read_text())
+_MUNICH_PORTAL_IDS: list[str] = json.loads((_FIXTURES / "munich_portal_layer_ids.json").read_text())
+
+
+def _serialised(service: RealDataServices) -> RealDataServices:
+    """The retrieval pipeline is not known to be thread-safe, so only the
+    (slow, network-bound) LLM calls run concurrently."""
+
     lock = threading.Lock()
     original_search = service.layer_search.search
 
@@ -94,50 +114,92 @@ def real_data_services() -> RealDataServices:
     return service
 
 
-def test_layer_resolution_measurement(real_data_services: RealDataServices) -> None:
-    queries = _SCHOOL_QUERIES + _REGRESSION_QUERIES
-    jobs = [query for query in queries for _ in range(_RUNS)]
+@pytest.fixture(scope="module")
+def real_data_services() -> RealDataServices:
+    service = RealDataServices(load_profile("hamburg"))
+    service.warm_up()
+    return _serialised(service)
 
+
+def _measure(
+    service: RealDataServices,
+    queries: list[str],
+    runs: int | dict[str, int],
+    allowed_layer_ids: list[str] | None,
+    label: str,
+    classifiers: dict[str, Callable[[LayerMatch | None], str]] | None = None,
+) -> dict[str, dict]:
+    """Resolves every query ``runs`` times (concurrently), prints and writes
+    counts, resolved names and latency (median, p90). Returns per query
+    ``{"counts", "names", "median_s", "p90_s"}``."""
+
+    classifiers = classifiers or _CLASSIFIERS
+    runs_of = {q: runs if isinstance(runs, int) else runs[q] for q in queries}
+    jobs = [query for query in queries for _ in range(runs_of[query])]
     def timed_resolve(query: str) -> tuple[LayerMatch | None, float]:
         started = time.monotonic()
-        layer = real_data_services.resolve_layer(query)
+        layer = service.resolve_layer(query, allowed_layer_ids=allowed_layer_ids)
         return layer, time.monotonic() - started
 
     with ThreadPoolExecutor(6) as pool:
         timed = list(pool.map(timed_resolve, jobs))
-    layers = [layer for layer, _ in timed]
-    durations: dict[str, list[float]] = {query: [] for query in queries}
-    for query, (_, seconds) in zip(jobs, timed):
-        durations[query].append(seconds)
 
-    latency = {
-        q: {"median_s": statistics.median(d), "p90_s": statistics.quantiles(d, n=10)[-1]}
-        for q, d in durations.items()
-    }
-    counts: dict[str, Counter[str]] = {query: Counter() for query in queries}
-    names: dict[str, list[str | None]] = {query: [] for query in queries}
-    for query, layer in zip(jobs, layers):
-        counts[query][_CLASSIFIERS[query](layer)] += 1
-        names[query].append(layer.name if layer else None)
-
-    labels = {q: ("strict", "any", "none", "wrong") if q in _SCHOOL_QUERIES else ("hit", "none", "wrong") for q in queries}
+    result: dict[str, dict] = {}
     for query in queries:
-        cells = "/".join(str(counts[query][label]) for label in labels[query])
+        rows = [(layer, seconds) for q, (layer, seconds) in zip(jobs, timed) if q == query]
+        durations = [seconds for _, seconds in rows]
+        counts = Counter(classifiers[query](layer) for layer, _ in rows)
+        result[query] = {
+            "counts": dict(counts),
+            "names": [layer.name if layer else None for layer, _ in rows],
+            "median_s": statistics.median(durations),
+            "p90_s": statistics.quantiles(durations, n=10)[-1] if len(durations) > 1 else durations[0],
+        }
         print(
-            f"{query}: {cells} ({'/'.join(labels[query])}); "
-            f"latency median {latency[query]['median_s']:.1f}s p90 {latency[query]['p90_s']:.1f}s"
+            f"[{label}] {query}: {dict(counts)} ({len(rows)} runs); "
+            f"latency median {result[query]['median_s']:.1f}s p90 {result[query]['p90_s']:.1f}s"
         )
+    all_durations = [seconds for _, seconds in timed]
+    summary = {
+        "median_s": statistics.median(all_durations),
+        "p90_s": statistics.quantiles(all_durations, n=10)[-1],
+    }
+    print(f"[{label}] overall {summary}")
 
+    out_dir = os.environ.get("CWYM_MEASURE_DIR", "/tmp/opencode")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(f"{out_dir}/chat50_measure_{label}.json", "w", encoding="utf-8") as out:
+        json.dump({"queries": result, "summary": summary}, out, ensure_ascii=False, indent=2)
+    return result
+
+
+def test_layer_resolution_measurement(real_data_services: RealDataServices) -> None:
+    queries = _SCHOOL_QUERIES + _REGRESSION_QUERIES
     label = os.environ.get("CWYM_MEASURE_LABEL", "run")
-    out_path = os.environ.get("CWYM_MEASURE_OUT", f"/tmp/opencode/chat38_measure_{label}.json")
-    with open(out_path, "w", encoding="utf-8") as out:
-        json.dump(
-            {q: {"counts": dict(counts[q]), "names": names[q], **latency[q]} for q in queries}, out, ensure_ascii=False, indent=2
-        )
+    result = _measure(real_data_services, queries, _RUNS, None, f"unscoped_{label}")
 
-    strict = sum(counts[query]["strict"] for query in _SCHOOL_QUERIES)
+    strict = sum(result[query]["counts"].get("strict", 0) for query in _SCHOOL_QUERIES)
     assert strict >= 19, f"strict school layer found in only {strict} of {len(_SCHOOL_QUERIES) * _RUNS} resolutions"
-    assert counts["Fahrradstationen"]["hit"] >= 2, f"StadtRAD found in only {counts['Fahrradstationen']['hit']}/{_RUNS}"
+    assert result["Fahrradstationen"]["counts"].get("hit", 0) >= 2
+
+
+def test_layer_resolution_measurement_scoped(real_data_services: RealDataServices) -> None:
+    """CHAT-50: resolution scoped to the Hamburg test portal (30 layers) -
+    "Fahrradstationen" must find the StadtRAD layer in >= 27/30; the other
+    queries are reported."""
+
+    others = [q for q in _SCHOOL_QUERIES + _REGRESSION_QUERIES if q != "Fahrradstationen"]
+    runs = {"Fahrradstationen": 30, **{q: _RUNS for q in others}}
+    result = _measure(real_data_services, ["Fahrradstationen", *others], runs, _HAMBURG_PORTAL_IDS, "scoped_hamburg")
+
+    hits = result["Fahrradstationen"]["counts"].get("hit", 0)
+    assert hits >= 27, f"StadtRAD found in only {hits}/30 scoped resolutions"
+
+
+def test_layer_resolution_measurement_unscoped_fahrradstationen(real_data_services: RealDataServices) -> None:
+    """CHAT-50: unscoped "Fahrradstationen" over 30 runs, reported against the CHAT-42 baseline of 19/30."""
+
+    _measure(real_data_services, ["Fahrradstationen"], 30, None, "unscoped_fahrradstationen")
 
 
 _MUNICH_QUERIES = [
@@ -148,6 +210,19 @@ _MUNICH_QUERIES = [
     "Gebäude mit Fernwärme",
 ]
 _MUNICH_RUNS = 5
+
+
+def test_munich_scoped_measurement() -> None:
+    """CHAT-50: the Munich queries scoped to the ASCEND portal (17 layers). Reported, not asserted."""
+
+    service = _serialised(RealDataServices(load_profile("munich")))
+    service.warm_up()
+    dataset_layers = service.tier1.datasets["buildings"].config.layer_ids
+    classifiers = {
+        q: (lambda layer: "none" if layer is None else ("dataset" if layer.layer_id in dataset_layers else "other"))
+        for q in _MUNICH_QUERIES
+    }
+    _measure(service, _MUNICH_QUERIES, _MUNICH_RUNS, _MUNICH_PORTAL_IDS, "scoped_munich", classifiers)
 
 
 def test_munich_dataset_value_measurement() -> None:

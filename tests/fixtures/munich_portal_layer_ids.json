@@ -1,0 +1,19 @@
+[
+ "gsm:g_stadtkarte_gesamt@WMTS",
+ "gsm:g_luftbild@WMTS",
+ "gsm:ascend_gebaeude_gfi",
+ "gsm_wfs:ascend_umgriff_projektgebiet",
+ "gsm:ascend_baugruppen_baujahr",
+ "gsm:ascend_baugruppen_energieeffizienzklasse",
+ "gsm:ascend_baugruppen_eigentuemer",
+ "gsm:ascend_baugruppen_nutzung",
+ "gsm:ascend_baugruppen_sanierung",
+ "gsm:ascend_baugruppen_fernwaerme",
+ "gsm:ascend_baugruppen_pv",
+ "gsm:ascend_baugruppen_pv_stand",
+ "gsm:ascend_mobi_massnahmen",
+ "gsm:ascend_buergerbeteiligung",
+ "gsm:ascend_harthof_sitzbaenke",
+ "gsm:varegio_kart_symbol_oepnv",
+ "mor_wfs:ruhver_mim_abstellflaeche_poly"
+]
