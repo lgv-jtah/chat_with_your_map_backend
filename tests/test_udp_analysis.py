@@ -1,11 +1,14 @@
 """Unit tests for the UDP agent client (cmym-agent-architecture.md Section 13)."""
 
 import json
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from cwym_agent import observability
+from cwym_agent.components.command_builder import CommandBuilderComponent
 from cwym_agent.geodata.settings import GeodataSettings
 from cwym_agent.city_profile import load_profile
 from cwym_agent.geodata import udp_analysis
@@ -275,3 +278,287 @@ class TestContextSafetyNet:
         ).layers
 
         assert context.feature_count == 1
+
+
+_FIXTURES = Path(__file__).parent / "fixtures" / "udp"
+_STATIONS_ID = "ea6b9d19-81c4-4f72-a050-883eb67c95f7"
+_DISTRICT_ID = "46d9ee5c-3f9d-4182-9b5c-b72d934fcb3e"
+_GEOJSON_PATH = "/udp_agent/geojson/"
+
+
+def _fixture(name: str):
+    return json.loads((_FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def _ref_response(**layers):
+    return {"result": {"answer": "ans", "status": "answer", "map_layers": layers}}
+
+
+def _ref(geojson_id: str, **meta):
+    return {"geojson_id": geojson_id, "label": "L", "role": "result", **meta}
+
+
+def _uuid(n: int) -> str:
+    return f"00000000-0000-4000-8000-{n:012x}"
+
+
+def _fc_of(n: int) -> dict:
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [9.9, 53.5]}, "properties": {}}
+            for _ in range(n)
+        ],
+    }
+
+
+class _Udp:
+    """MockTransport-backed UDP agent: POST /run -> ``run_json``; GET
+    /geojson/<id> -> ``geojson[id]`` (a dict is a 200 body, an int a
+    status, a str a non-JSON body, an Exception is raised)."""
+
+    def __init__(self, run_json, geojson=None, **settings):
+        self.run_json = run_json
+        self.geojson = geojson or {}
+        self.gets: list[str] = []
+        self.client = UdpAnalysisClient(
+            _EXTENT,
+            GeodataSettings(udp_agent_url="http://udp:1416/", **settings),
+            http_client=httpx.Client(transport=httpx.MockTransport(self._handle)),
+        )
+
+    def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(200, json=self.run_json)
+        assert request.url.path.startswith(_GEOJSON_PATH)
+        geojson_id = request.url.path.removeprefix(_GEOJSON_PATH)
+        self.gets.append(geojson_id)
+        value = self.geojson[geojson_id]
+        if isinstance(value, list):  # a sequence of per-call outcomes
+            value = value.pop(0)
+        if isinstance(value, Exception):
+            raise value
+        if isinstance(value, int):
+            return httpx.Response(value)
+        if isinstance(value, str):
+            return httpx.Response(200, text=value)
+        return httpx.Response(200, json=value)
+
+
+def _flag_udp(**geojson) -> _Udp:
+    return _Udp(
+        _fixture("resp_flag.json"),
+        {
+            _STATIONS_ID: _fixture(f"layer_{_STATIONS_ID}.json"),
+            _DISTRICT_ID: _fixture(f"layer_{_DISTRICT_ID}.json"),
+            **geojson,
+        },
+    )
+
+
+class TestLayersByReference:
+    def test_fetches_both_layers_and_builds_commands(self):
+        udp = _flag_udp()
+
+        result = udp.client.analyze("Wie viele StadtRAD-Stationen?")
+
+        assert sorted(udp.gets) == sorted([_STATIONS_ID, _DISTRICT_ID])
+        assert result.error is None
+        assert "48 StadtRAD-Stationen" in result.answer
+        by_key = {layer.key: layer for layer in result.layers}
+        assert by_key["stadtrad_altona"].role == "result"
+        assert by_key["stadtrad_altona"].feature_count == 3
+        assert by_key["stadtrad_altona"].total_features == 48
+        assert by_key["altona_bezirk"].role == "context"
+        # bbox recomputed from the fetched coordinates, not the response's
+        assert by_key["stadtrad_altona"].bbox != (9.758500000000014, 53.54390600090117, 9.969250000000049, 53.60470199675017)
+        assert by_key["stadtrad_altona"].bbox is not None
+
+    def test_commands_clear_context_result_zoom(self):
+        result = _flag_udp().client.analyze("q")
+        commands = CommandBuilderComponent()._build_commands(
+            {"query": "", "locations": [], "layer": None, "action": None, "filter_result": None, "analysis_result": result}
+        )
+
+        assert [c["type"] for c in commands] == [
+            "CLEAR_RESULT_LAYERS",
+            "ADD_RESULT_LAYER",
+            "ADD_RESULT_LAYER",
+            "ZOOM_TO_EXTENT",
+        ]
+        assert [c["payload"]["role"] for c in commands[1:3]] == ["context", "result"]
+        assert all(c["payload"]["features"]["features"] for c in commands[1:3])
+
+    def test_404_drops_only_that_layer_and_notes_it(self):
+        trace = observability.start_run("thread-1", "run-1")
+        udp = _flag_udp(**{_DISTRICT_ID: 404})
+
+        result = udp.client.analyze("q")
+
+        assert [layer.key for layer in result.layers] == ["stadtrad_altona"]
+        assert result.error is None and result.answer
+        assert any("altona_bezirk dropped" in note for note in trace.notes)
+
+    def test_transient_timeout_is_retried(self):
+        timeout = httpx.ReadTimeout("slow")
+        udp = _flag_udp(**{_STATIONS_ID: [timeout, _fixture(f"layer_{_STATIONS_ID}.json")]})
+
+        result = udp.client.analyze("q")
+
+        assert {layer.key for layer in result.layers} == {"stadtrad_altona", "altona_bezirk"}
+        assert udp.gets.count(_STATIONS_ID) == 2
+
+    def test_persistent_timeout_drops_layer_keeps_answer(self):
+        timeout = httpx.ReadTimeout("slow")
+        udp = _flag_udp(**{_STATIONS_ID: [timeout, timeout]})
+
+        result = udp.client.analyze("q")
+
+        assert [layer.key for layer in result.layers] == ["altona_bezirk"]
+        assert result.answer and result.error is None
+
+    def test_clarification_ignores_layers_and_does_not_fetch(self):
+        udp = _Udp(
+            {"result": {"answer": "Welcher Bezirk?", "status": "clarification",
+                        "map_layers": {"a": _ref(_STATIONS_ID)}}}
+        )
+
+        result = udp.client.analyze("q")
+
+        assert result.answer == "Welcher Bezirk?"
+        assert result.layers == []
+        assert udp.gets == []
+
+    def test_status_error_is_an_error_result(self):
+        udp = _Udp(_fixture("resp_flag_failed1.json"))
+
+        result = udp.client.analyze("q")
+
+        assert result.answer is None
+        assert result.error.startswith("UDP agent status error: I apologize")
+
+    def test_unknown_status_is_treated_as_answer(self):
+        data = _ref_response(a=_ref(_STATIONS_ID))
+        data["result"]["status"] = "something-new"
+        udp = _Udp(data, {_STATIONS_ID: _fc_of(1)})
+
+        assert len(udp.client.analyze("q").layers) == 1
+
+    @pytest.mark.parametrize(
+        "bad_id",
+        [
+            "../run",
+            "http://evil/x",
+            "ea6b9d19-81c4-1f72-a050-883eb67c95f7",  # uuid1
+            "EA6B9D19-81C4-4F72-A050-883EB67C95F7",  # uppercase
+            42,
+        ],
+    )
+    def test_invalid_ids_are_never_requested(self, bad_id):
+        udp = _Udp(_ref_response(a=_ref(bad_id)))
+
+        result = udp.client.analyze("q")
+
+        assert udp.gets == []
+        assert result.layers == [] and result.answer == "ans"
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "not json",
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [9.9, 53.5]}},
+            {"type": "FeatureCollection", "features": []},
+            {"type": "FeatureCollection", "features": [{"type": "Feature", "geometry": None}, "x"]},
+            ["a", "list"],
+        ],
+    )
+    def test_malformed_geojson_drops_layer(self, payload):
+        udp = _Udp(_ref_response(a=_ref(_STATIONS_ID)), {_STATIONS_ID: payload})
+
+        result = udp.client.analyze("q")
+
+        assert udp.gets == [_STATIONS_ID]
+        assert result.layers == [] and result.answer == "ans"
+
+    def test_features_without_geometry_are_removed(self):
+        fc = _fc_of(2)
+        fc["features"].append({"type": "Feature", "geometry": None})
+        udp = _Udp(_ref_response(a=_ref(_STATIONS_ID)), {_STATIONS_ID: fc})
+
+        layer = udp.client.analyze("q").layers[0]
+
+        assert layer.feature_count == 2 and len(layer.features["features"]) == 2
+        assert layer.total_features == 3
+
+    def test_over_cap_is_truncated(self):
+        udp = _Udp(_ref_response(a=_ref(_STATIONS_ID, total_features=2500)), {_STATIONS_ID: _fc_of(2500)})
+
+        layer = udp.client.analyze("q").layers[0]
+
+        assert layer.feature_count == udp_analysis.MAX_LAYER_FEATURES == 2000
+        assert len(layer.features["features"]) == 2000
+        assert layer.truncated is True
+        assert layer.total_features == 2500
+
+    def test_exhausted_budget_means_no_fetch(self):
+        udp = _Udp(_ref_response(a=_ref(_STATIONS_ID)), {_STATIONS_ID: _fc_of(1)})
+
+        fetched = udp.client._fetch_layers([("a", _STATIONS_ID)], deadline=0.0)
+
+        assert fetched == {"a": None} and udp.gets == []
+
+    def test_budget_exhausted_by_the_run_keeps_the_answer(self):
+        udp = _Udp(_ref_response(a=_ref(_STATIONS_ID)), {_STATIONS_ID: _fc_of(1)}, udp_agent_timeout=0.5)
+
+        result = udp.client.analyze("q")
+
+        assert udp.gets == []
+        assert result.layers == [] and result.answer == "ans"
+
+    def test_only_first_five_layers_are_processed(self):
+        ids = [_uuid(n) for n in range(6)]
+        udp = _Udp(
+            _ref_response(**{f"k{n}": _ref(i) for n, i in enumerate(ids)}),
+            {i: _fc_of(1) for i in ids},
+        )
+
+        result = udp.client.analyze("q")
+
+        assert sorted(udp.gets) == sorted(ids[:5])
+        assert [layer.key for layer in result.layers] == [f"k{n}" for n in range(5)]
+
+    def test_inline_layers_still_work_next_to_references(self):
+        udp = _Udp(
+            _ref_response(inline=_layer(), ref=_ref(_STATIONS_ID)),
+            {_STATIONS_ID: _fc_of(1)},
+        )
+
+        result = udp.client.analyze("q")
+
+        assert [layer.key for layer in result.layers] == ["inline", "ref"]
+        assert udp.gets == [_STATIONS_ID]
+
+    def test_plain_string_result_unchanged(self):
+        udp = _Udp({"result": "just text"})
+
+        result = udp.client.analyze("q")
+
+        assert result.answer == "just text" and result.layers == [] and udp.gets == []
+
+    def test_reference_without_fetcher_is_dropped(self):
+        result = parse_response(_ref_response(a=_ref(_STATIONS_ID)))
+
+        assert result.layers == [] and result.answer == "ans"
+
+
+class TestEmptyAnswer:
+    @pytest.mark.parametrize("data", [{"result": ""}, {"result": "  \n"}, {"result": {"answer": "  ", "map_layers": {}}}])
+    def test_empty_answer_is_a_failure(self, data):
+        trace = observability.start_run("thread-1", "run-1")
+
+        result = parse_response(data)
+
+        assert result.answer is None
+        assert result.error == "UDP agent returned an empty answer"
+        assert result.layers == []
+        assert "udp_analysis: empty answer" in trace.notes

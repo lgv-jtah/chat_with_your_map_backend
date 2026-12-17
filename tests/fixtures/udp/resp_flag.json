@@ -1,0 +1,38 @@
+{
+ "result": {
+  "answer": "Im **Bezirk Altona** gibt es **48 StadtRAD-Stationen** (von insgesamt 358 Stationen in ganz Hamburg).",
+  "status": "answer",
+  "map_layers": {
+   "stadtrad_altona": {
+    "geojson_id": "ea6b9d19-81c4-4f72-a050-883eb67c95f7",
+    "label": "StadtRAD-Stationen in Altona",
+    "role": "result",
+    "geometry_type": "Point",
+    "feature_count": 48,
+    "total_features": 48,
+    "truncated": false,
+    "bbox": [
+     9.758500000000014,
+     53.54390600090117,
+     9.969250000000049,
+     53.60470199675017
+    ]
+   },
+   "altona_bezirk": {
+    "geojson_id": "46d9ee5c-3f9d-4182-9b5c-b72d934fcb3e",
+    "label": "Bezirk Altona",
+    "role": "context",
+    "geometry_type": "MultiPolygon",
+    "feature_count": 1,
+    "total_features": 1,
+    "truncated": false,
+    "bbox": [
+     9.730130859481985,
+     53.54151146783517,
+     9.976953965983679,
+     53.631409149211926
+    ]
+   }
+  }
+ }
+}
