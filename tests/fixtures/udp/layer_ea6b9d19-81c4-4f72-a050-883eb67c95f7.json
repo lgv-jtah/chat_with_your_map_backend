@@ -1,0 +1,50 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "StadtRad-Station S Reeperbahn / Königstraße",
+    "bezirk": "2",
+    "bezirk_name": "Altona"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     9.954934000000044,
+     53.54950100090111
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "StadtRad-Station Eimsbütteler Straße / Waterloostraße",
+    "bezirk": "2",
+    "bezirk_name": "Altona"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     9.953400000000046,
+     53.56620000090096
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "name": "StadtRad-Station Van-der-Smissen-Straße / Große Elbstraße",
+    "bezirk": "2",
+    "bezirk_name": "Altona"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     9.942460000000043,
+     53.54390600090117
+    ]
+   }
+  }
+ ]
+}
