@@ -1633,30 +1633,34 @@ The UDP agent (`~/projects/udp-chatbot`) is a separate two-agent Haystack pipeli
 | `query` | `Chat History: [{"role": …, "content": …}, …] Current Question: …` (the format of the UDP `DeepsetChatHistoryParser`; last 6 messages) |
 | `include_map_layers` | `true` |
 
-Response (Hayhooks wraps the return value in `result`):
+Response (Hayhooks wraps the return value in `result`). Layers travel **by reference**: the response carries only metadata and a `geojson_id` (a uuid4); the GeoJSON is fetched separately.
 
 ```json
 {
   "result": {
     "answer": "Im Bezirk Altona gibt es 19 StadtRAD-Stationen …",
+    "status": "answer",
     "map_layers": {
-      "altona": {"label": "Bezirk Altona", "role": "context", "geometry_type": "Polygon",
-                  "feature_count": 1, "total_features": 1, "truncated": false,
-                  "bbox": [9.73, 53.53, 9.97, 53.62], "features": {"type": "FeatureCollection", "features": […]}},
-      "stations_altona": {"label": "StadtRAD-Stationen in Altona", "role": "result", …}
+      "altona": {"geojson_id": "46d9ee5c-3f9d-4182-9b5c-b72d934fcb3e", "label": "Bezirk Altona", "role": "context",
+                  "geometry_type": "MultiPolygon", "feature_count": 1, "total_features": 1, "truncated": false,
+                  "bbox": [9.73, 53.53, 9.97, 53.62]},
+      "stations_altona": {"geojson_id": "ea6b9d19-81c4-4f72-a050-883eb67c95f7", "label": "StadtRAD-Stationen in Altona", "role": "result", …}
     }
   }
 }
 ```
 
-`map_layers` is `{}` when nothing was published, e.g. when the Planning Agent asked a clarifying question and the Execution Agent never ran. A plain-string `result` (a UDP deployment without this feature) is still accepted as an answer without layers.
+`GET {CWYM_UDP_AGENT_URL}/udp_agent/geojson/{geojson_id}` returns the layer's WGS84 GeoJSON FeatureCollection (404 once it has expired, about an hour after the run). `status` is `answer`, `clarification` or `error` (an `error` answer is a fixed apology text, not a result).
+
+`map_layers` is `{}` when nothing was published, e.g. when the Planning Agent asked a clarifying question and the Execution Agent never ran. Older UDP versions inline the GeoJSON under each layer's `features` key, and a plain-string `result` (a UDP deployment without this feature) carries no layers; both are still accepted.
 
 UDP-side pieces: `dc_custom_component.visualizers.MapLayerPublisher` (reprojects to WGS84, drops empty geometries, caps features, serializes timestamps as ISO strings), the `publish_map_layer` `PipelineTool` in `udp_agent.yaml`, `map_layers` in the Execution Agent's `state_schema`, a "Publishing Map Layers" block in its system prompt, and the `include_map_layers` flag in `pipeline_wrapper.py`.
 
 ### 13.4 CWYM side
 
 - **`udp_analysis` sub-agent** (`sub_agents.py`): offered to the planner with a description that limits it to analytical questions, forbids combining it with other tools, and covers answers to a UDP clarifying question. Planning rule 7 says the same for follow-ups.
-- **`UdpAnalysisClient`** (`geodata/udp_analysis.py`): sends the query plus the recent chat history, parses and validates the layers (malformed or empty ones are dropped; the response is untrusted input like any other), and turns HTTP errors and timeouts into an `AnalysisResult` with `error` set.
+- **`UdpAnalysisClient`** (`geodata/udp_analysis.py`): sends the query plus the recent chat history, fetches the referenced GeoJSON (see below), parses and validates the layers (malformed or empty ones are dropped; the response is untrusted input like any other), and turns HTTP errors and timeouts into an `AnalysisResult` with `error` set.
+- **Fetch by reference:** only the first 5 layers are processed. Each `geojson_id` must match the uuid4 pattern before any request is made, then all ids are fetched in parallel (30 s each, one retry on transient errors, capped by what is left of the 600 s UDP timeout). A layer whose fetch fails, expires (404) or comes back malformed is dropped and noted in the run trace; the answer is kept. Layers over 2000 features are cut and marked `truncated`. `status: error` becomes the failed-analysis reply, `status: clarification` ignores any layers.
 - **Command build:** `CLEAR_RESULT_LAYERS` → `ADD_RESULT_LAYER` for context layers, then result layers (so results draw on top) → `ZOOM_TO_EXTENT` to the union of their bboxes, with a minimum span of ~1 km so a single point doesn't zoom all the way in. An analysis without layers (clarifying question, failure) builds nothing and leaves the previous result on the map. An analysis turn takes precedence over filter and show handling.
 - **Reply:** the UDP answer, verbatim; on failure a fixed message saying the map was not changed.
 - **Frontend:** result layers in a distinct colour (magenta points/areas, the filter overlay stays blue), context layers as dashed outlines, all `alwaysOnTop` and stored with `markRaw`. `CLEAR_HIGHLIGHTS` clears them too.
