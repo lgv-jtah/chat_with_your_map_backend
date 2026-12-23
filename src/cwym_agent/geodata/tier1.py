@@ -20,14 +20,19 @@ Which data:
 
 import json
 import logging
+import math
 import re
 from dataclasses import dataclass, replace
+
+from shapely.geometry import Point, mapping, shape
+from shapely.geometry import box as shapely_box
 
 from cwym_agent.city_profile import AttributeConfig, DatasetConfig, FileSourceConfig, OafSourceConfig, WfsSourceConfig
 from cwym_agent.geodata import analysis
 from cwym_agent.geodata.analysis import NEEDS_ATTRIBUTE, AnalysisError
 from cwym_agent.geodata.analysis_data import (
     AnalysisSource,
+    DatasetError,
     FileSource,
     OafSource,
     WfsSource,
@@ -39,6 +44,11 @@ from cwym_agent.geodata.types import DatasetAnswer, FilterCondition, LayerMatch,
 logger = logging.getLogger(__name__)
 
 _MAX_PROMPT_VALUES = 12
+MAX_POINT_RESULTS = 5
+# Same cap as conversation_context.MAX_ATTRIBUTE_VALUE_CHARS (not imported: circular), so a
+# point lookup result is valid selectedFeatures input.
+MAX_ATTRIBUTE_VALUE_CHARS = 200
+_METERS_PER_DEGREE = 111_320.0
 
 _ANALYSIS_EXTRACTION_PROMPT_TEMPLATE = (
     "Du hilfst dabei, eine Auswertungsfrage zu einem Datensatz in "
@@ -198,6 +208,49 @@ class Tier1Analyzer:
             return None, replace(answer, status="no_area", place=location.name)
         return None, None
 
+    def at_point(
+        self, lon: float, lat: float, dataset_key: str | None, tolerance_m: float
+    ) -> tuple[str, list[dict]] | None:
+        """The dataset's features at a WGS84 point (a map click), nearest
+        first, trimmed to what a selection needs. None when the dataset
+        can't be told (unknown key, or no key with several datasets);
+        raises ``DatasetError`` when the data source fails."""
+
+        if dataset_key is not None:
+            dataset = self.datasets.get(dataset_key)
+        else:
+            dataset = next(iter(self.datasets.values())) if len(self.datasets) == 1 else None
+        if dataset is None:
+            return None
+        source, _ = self._dataset_source(dataset)
+        if source is None:
+            raise DatasetError(f"dataset {dataset.key}: source not available")
+
+        d_lat = tolerance_m / _METERS_PER_DEGREE
+        d_lon = d_lat / max(math.cos(math.radians(lat)), 1e-6)
+        square = shapely_box(lon - d_lon, lat - d_lat, lon + d_lon, lat + d_lat)
+        data = source.fetch([], mapping(square), need_features=True)
+        if not data.complete:
+            raise DatasetError(f"dataset {dataset.key}: {data.reason or 'service_error'}")
+
+        point = Point(lon, lat)
+        nearest = sorted(data.features or [], key=lambda f: shape(f["geometry"]).distance(point))
+        config = dataset.config
+        names = [*config.attributes]
+        if config.lookup_field and config.lookup_field not in config.attributes:
+            names.append(config.lookup_field)
+        features = []
+        for feature in nearest[:MAX_POINT_RESULTS]:
+            properties = feature.get("properties") or {}
+            features.append(
+                {
+                    "id": _clip_id(properties.get(config.id_field)),
+                    "attributes": {n: _clip_value(properties[n]) for n in names if n in properties},
+                    "geometry": feature["geometry"],
+                }
+            )
+        return dataset.key, features
+
     # --- which data ------------------------------------------------------------
 
     def dataset_for_layer(self, layer: LayerMatch | None) -> LoadedDataset | None:
@@ -333,6 +386,18 @@ class Tier1Analyzer:
     def _with_features(self, answer: DatasetAnswer, features: list[dict]) -> DatasetAnswer:
         limit = self.settings.filter_result_limit
         return replace(answer, features=features[:limit], features_truncated=len(features) > limit)
+
+
+def _clip_value(value):
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    return str(value)[:MAX_ATTRIBUTE_VALUE_CHARS]
+
+
+def _clip_id(value) -> str | int:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return str(value)[:100]
 
 
 def category_values(features: list[dict], attributes: dict[str, AttributeConfig]) -> dict[str, list[str]]:

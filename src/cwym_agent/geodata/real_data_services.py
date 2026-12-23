@@ -489,6 +489,11 @@ class RealDataServices:
             return self.tier1.filter_dataset(query, layer, location, mode, prior_conditions)
         return self.filter_agent.filter(query, layer, location, mode=mode, prior_conditions=prior_conditions)
 
+    def point_lookup(
+        self, lon: float, lat: float, dataset_key: str | None, tolerance_m: float
+    ) -> tuple[str, list[dict]] | None:
+        return self.tier1.at_point(lon, lat, dataset_key, tolerance_m)
+
     def analyze_dataset(
         self, query: str, operation: str, layer: LayerMatch | None, location: LocationMatch | None = None
     ) -> DatasetAnswer:

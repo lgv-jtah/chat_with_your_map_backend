@@ -23,6 +23,7 @@ from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from haystack import Pipeline
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -30,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from cwym_agent.bridge import AGUIEventBridge
 from cwym_agent.city_profile import CityProfile, CityProfileError, load_profile
 from cwym_agent.geodata import clarification
+from cwym_agent.geodata.analysis_data import DatasetError
 from cwym_agent.geodata.conversation_context import build_context, current_query
 from cwym_agent.language import resolve_language
 from cwym_agent.map_commands import LEGACY_COMMAND_TYPES, supported_command_types
@@ -59,6 +61,12 @@ def get_pipeline() -> Pipeline:
     """
 
     return build_pipeline(profile=get_city_profile())
+
+
+def get_data_services(pipeline: Pipeline = Depends(get_pipeline)):
+    """The data services the pipeline runs with (tests override this)."""
+
+    return pipeline.get_component("agent_executor").data_services
 
 
 @lru_cache(maxsize=1)
@@ -228,7 +236,7 @@ async def query_endpoint(
     allowed_layer_ids = list(catalog.names()) if catalog is not None else None
 
     try:
-        context = build_context(inp, catalog, profile.location_kinds)
+        context = build_context(inp, catalog, profile.location_kinds, profile.datasets.keys())
     except ValidationError as exc:
         logger.warning("Rejected request (400): invalid state - %s", exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -325,6 +333,47 @@ async def query_endpoint(
         await task
 
     return StreamingResponse(event_stream(), media_type=encoder.get_content_type())
+
+
+class PointQueryIn(BaseModel):
+    """A map click already converted to WGS84 by the addon."""
+
+    model_config = ConfigDict(populate_by_name=True, alias_generator=lambda name: "datasetKey" if name == "dataset_key" else "toleranceM" if name == "tolerance_m" else name)
+
+    lon: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+    dataset_key: str | None = Field(default=None, min_length=1, max_length=64)
+    tolerance_m: float = Field(default=3, ge=0, le=50)
+
+
+@app.post("/api/point")
+async def point_endpoint(
+    body: dict,
+    data_services=Depends(get_data_services),
+):
+    """Tier 1 point lookup (CHAT-16): the dataset features at a clicked
+    point. No LLM call."""
+
+    try:
+        query = PointQueryIn.model_validate(body)
+    except ValidationError as exc:
+        logger.warning("Rejected point request (400): %s", exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        found = await run_in_threadpool(
+            data_services.point_lookup, query.lon, query.lat, query.dataset_key, query.tolerance_m
+        )
+    except DatasetError as exc:
+        logger.warning("Point lookup failed: %s", exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    if found is None:
+        raise HTTPException(
+            status_code=400,
+            detail="unknown datasetKey, or datasetKey missing while several datasets are declared",
+        )
+    dataset_key, features = found
+    return {"datasetKey": dataset_key, "features": [{"datasetKey": dataset_key, **f} for f in features]}
 
 
 @app.get("/health")

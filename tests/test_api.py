@@ -570,3 +570,70 @@ class TestSupportedCommands:
         assert {"SHOW_CHART", "HIGHLIGHT_FEATURES", "ACTIVATE_LAYER"} <= supported
         assert "SELF_DESTRUCT" not in supported
         assert traced == ["HIGHLIGHT_FEATURES", "SHOW_CHART"]
+
+
+def _selection(n: int = 1) -> list[dict]:
+    return [{"datasetKey": "buildings", "id": f"B{i:02d}", "attributes": {"adresse": "Lindenweg 1"}} for i in range(n)]
+
+
+def test_query_endpoint_oversized_selection_returns_400():
+    response = client.post("/api/query", json=_run_input("Wie alt ist das?", state={"selectedFeatures": _selection(21)}))
+
+    assert response.status_code == 400
+
+
+def test_query_endpoint_selection_reaches_the_planner_prompt(monkeypatch, tmp_path):
+    from fixtures.datasets import buildings_profile
+
+    from cwym_agent.api.main import get_city_profile
+
+    calls = _recording_run_pipeline(monkeypatch)
+    app.dependency_overrides[get_city_profile] = lambda: buildings_profile(tmp_path)
+    try:
+        with client.stream(
+            "POST", "/api/query", json=_run_input("Wie alt ist das Gebäude?", state={"selectedFeatures": _selection()})
+        ) as response:
+            assert response.status_code == 200
+            "".join(response.iter_text())
+    finally:
+        del app.dependency_overrides[get_city_profile]
+
+    from cwym_agent.geodata.conversation_context import render_context_block
+
+    block = render_context_block(calls[0]["context"], None)
+    assert "[buildings #B00]" in block and "Lindenweg 1" in block
+
+
+class _PointServices:
+    def point_lookup(self, lon, lat, dataset_key, tolerance_m):
+        if dataset_key not in (None, "buildings"):
+            return None
+        return "buildings", [{"id": "B01", "attributes": {"adresse": "Lindenweg 1"}, "geometry": {"type": "Point", "coordinates": [lon, lat]}}]
+
+
+@pytest.fixture
+def point_services():
+    from cwym_agent.api.main import get_data_services
+
+    app.dependency_overrides[get_data_services] = lambda: _PointServices()
+    yield
+    del app.dependency_overrides[get_data_services]
+
+
+def test_point_endpoint_returns_features(point_services):
+    response = client.post("/api/point", json={"lon": 10.0, "lat": 53.6, "datasetKey": "buildings"})
+
+    assert response.status_code == 200
+    assert response.json()["features"][0] == {
+        "datasetKey": "buildings", "id": "B01", "attributes": {"adresse": "Lindenweg 1"},
+        "geometry": {"type": "Point", "coordinates": [10.0, 53.6]},
+    }
+
+
+def test_point_endpoint_unknown_dataset_returns_400(point_services):
+    assert client.post("/api/point", json={"lon": 10.0, "lat": 53.6, "datasetKey": "nope"}).status_code == 400
+
+
+@pytest.mark.parametrize("body", [{"lon": 10.0, "lat": 91}, {"lon": 10.0, "lat": 53.6, "toleranceM": 51}, {"lat": 53.6}])
+def test_point_endpoint_invalid_input_returns_400(point_services, body):
+    assert client.post("/api/point", json=body).status_code == 400

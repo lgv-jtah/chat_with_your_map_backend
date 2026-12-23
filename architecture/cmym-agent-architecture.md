@@ -1948,6 +1948,8 @@ New MapCommands, in `map_commands.py` and `docs/frontend-api.md`:
 - **Reply without reasoning:** measured on the same reply prompt, the suggestions instruction made Qwen3 reason ~10x longer (58 s median instead of 4 s, 1 in 5 answers empty because reasoning used up the token budget). The reply only words decided facts, so it now runs with reasoning off (`enable_thinking=false`; `CWYM_QWEN3_REPLY_REASONING=true` restores it): ~1-2 s per reply. The honesty prompts (nothing changed, filter failed, truncated) were re-checked live without reasoning. Planning and extraction keep reasoning. Suggestions relative to the user's own position or routes are dropped in code.
 - **Exclusive groups:** `exclusive_layer_groups` in the profile; a final pass over each turn's commands puts the siblings' `DEACTIVATE_LAYER` before every `ACTIVATE_LAYER` of a member. Switching off a hidden layer is a no-op, so the pass doesn't depend on knowing what is visible.
 
+Implemented (CHAT-16): `state.selectedFeatures` (validated, shown to the prompts as marked data) and the tier 1 point lookup `POST /api/point`; see `docs/frontend-api.md`.
+
 ### 14.6 Plan
 
 **Phase 1, first deliverable: Munich on CWYM basics.** Layers, places and filters work in the Munich portal, in German and English.

@@ -82,6 +82,17 @@ class StubDataServices:
 
         return _DEFAULT_LAYER
 
+    def point_lookup(
+        self, lon: float, lat: float, dataset_key: str | None, tolerance_m: float
+    ) -> tuple[str, list[dict]] | None:
+        """One canned building at any point, for the one demo dataset."""
+
+        if dataset_key not in (None, "stub_buildings"):
+            return None
+        geometry = {"type": "Point", "coordinates": [lon, lat]}
+        feature = {"id": "B01", "attributes": {"name": "Stub-Gebäude", "baujahr": 1990}, "geometry": geometry}
+        return "stub_buildings", [feature]
+
     def analyze_dataset(
         self, query: str, operation: str, layer: LayerMatch | None, location: LocationMatch | None = None
     ) -> DatasetAnswer:
