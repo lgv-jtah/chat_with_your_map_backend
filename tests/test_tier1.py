@@ -251,3 +251,34 @@ class TestFilterText:
 
         assert render(answer, "de") == de
         assert render(answer, "en") == en
+
+
+class TestAtPoint:
+    def test_point_inside_a_building_returns_trimmed_feature(self, profile):
+        result = _analyzer(profile, {}).at_point(10.0005, 53.6005, "buildings", 3)
+
+        assert result is not None
+        key, features = result
+        assert key == "buildings" and features[0]["id"] == "B01"
+        assert features[0]["attributes"]["adresse"] == "Lindenweg 1"
+        assert "gebid" not in features[0]["attributes"] and features[0]["geometry"]["type"] == "Polygon"
+
+    def test_empty_space_returns_no_features(self, profile):
+        assert _analyzer(profile, {}).at_point(11.0, 54.0, None, 3) == ("buildings", [])
+
+    def test_unknown_key_returns_none(self, profile):
+        assert _analyzer(profile, {}).at_point(10.0005, 53.6005, "nope", 3) is None
+
+    def test_several_datasets_without_key_returns_none(self, profile):
+        analyzer = _analyzer(profile, {})
+        analyzer.datasets["other"] = analyzer.datasets["buildings"]
+
+        assert analyzer.at_point(10.0005, 53.6005, None, 3) is None
+
+    def test_tolerance_reaches_a_nearby_feature(self, profile):
+        analyzer = _analyzer(profile, {})
+        # About 2 m east of B01's edge (lon 10.001).
+        lon = 10.001 + 2 / (111_320 * 0.5921)
+
+        assert analyzer.at_point(lon, 53.6005, "buildings", 0)[1] == []
+        assert [f["id"] for f in analyzer.at_point(lon, 53.6005, "buildings", 3)[1]] == ["B01"]

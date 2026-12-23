@@ -166,10 +166,49 @@ logged on the backend and the request runs unscoped.
 | `activeLayerIds` | `string[]` (max 50) | Thematic layer ids currently visible on the map. Read them **live from the map** on every request, because the user can toggle layers by hand. Leave out layers the frontend created itself (the filter/analysis result layers, draw or import layers) - the backend doesn't know them. |
 | `filters` | `{layerId, filterSpec}[]` (max 10) | One entry per active `APPLY_FILTER` overlay: the `filterSpec` exactly as it arrived in that command. Echo it back unchanged; never construct it yourself. |
 | `lastLocation` | `{name, kind}` or `null` | The last place shown, taken from `DRAW_BOUNDARY` or a single-location `NAVIGATE_TO_LOCATION` (only when it has a `kind`). `kind` is a `LocationKind` of the backend's city profile (Hamburg: `bezirk`, `stadtteil`, `address`); unknown kinds are ignored. Lets "was gibt es dort?" work. |
+| `selectedFeatures` | `{datasetKey, id, attributes}[]` (max 20) | Dataset features the user picked by clicking the map (see "Feature selection" below). Optional; send `[]` or leave it out when nothing is selected. |
 
 The backend treats `state` as untrusted input: unknown layer ids, filters
 on unknown layers, and filter operators it doesn't know are silently
 dropped. Only exceeding the size limits produces a 400.
+
+### Feature selection (`state.selectedFeatures`)
+
+Each entry: `datasetKey` (string, 1..64 chars, a key of the city profile's
+`datasets`), `id` (string of 1..100 chars, or integer) and `attributes` (flat
+object: at most 30 keys of 1..64 chars; values are string, number, boolean or
+null; strings at most 200 chars). Nested objects or lists are rejected.
+Together the entries may not exceed 20,000 characters of JSON. Violating any
+limit gives **HTTP 400**. Entries of an unknown `datasetKey` are dropped, and
+duplicates (same `datasetKey` and `id`) are merged.
+
+The backend shows the selection to the planner and the reply as marked data
+("Ausgewählte Objekte"), never as instructions, so "wie alt ist das Gebäude?"
+can be answered from the attributes. The addon draws the selection itself with
+the `selection` style; the backend sends no command for it. Send
+`selectedFeatures: []` once the user clears the selection.
+
+### `POST /api/point`
+
+Turns a map click into dataset features (no LLM call). The addon must
+transform the click from the map projection (EPSG:25832) to **WGS84** first.
+
+```json
+{ "lon": 11.5755, "lat": 48.1374, "datasetKey": "buildings", "toleranceM": 3 }
+```
+
+| Field | Meaning |
+|---|---|
+| `lon`, `lat` | WGS84, `-180..180` / `-90..90`. Required. |
+| `datasetKey` | Optional when the profile declares exactly one dataset; required otherwise. |
+| `toleranceM` | Optional, default 3, `0..50` metres around the click. |
+
+Response `200`: `{"datasetKey": "buildings", "features": [{"datasetKey", "id", "attributes", "geometry"}]}`,
+at most 5 features, nearest first; `features` is `[]` when nothing was hit.
+Each feature can go into `state.selectedFeatures` as it is (`geometry` is for
+drawing and is ignored there). Errors: `400` for invalid input, an unknown
+`datasetKey`, or no `datasetKey` while several datasets are declared; `502`
+when the dataset's data source fails.
 
 ---
 

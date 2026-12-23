@@ -184,6 +184,7 @@ class TestMetadataMode:
             "activeLayerIds": ["8712"],
             "filterLayerIds": [],
             "hasLastLocation": True,
+            "selectedFeatures": [],
         }
         assert record["summary"]["steps"] == ["location_extractor", "filter_agent"]
         assert record["commands"][0]["type"] == "APPLY_FILTER"

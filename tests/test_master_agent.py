@@ -104,7 +104,7 @@ class TestPlanningRules:
 
         assert "udp_analysis" not in prompt
         numbers = [int(n) for n in re.findall(r"^(\d+)\. ", prompt, re.MULTILINE)]
-        assert numbers == list(range(1, 9))
+        assert numbers == list(range(1, 10))
 
     def test_follow_up_rules_are_city_neutral(self):
         prompt = _follow_up_prompt(_PROFILE)

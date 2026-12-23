@@ -480,6 +480,11 @@ class RunTrace:
                 "activeLayerIds": state.get("activeLayerIds") or [],
                 "filterLayerIds": [f.get("layerId") for f in state.get("filters") or []],
                 "hasLastLocation": state.get("lastLocation") is not None,
+                # Identity only, never the attribute values.
+                "selectedFeatures": [
+                    {"datasetKey": f.get("datasetKey"), "id": f.get("id")}
+                    for f in state.get("selectedFeatures") or []
+                ],
             },
         }
         record["planning"] = _redact(record["planning"])

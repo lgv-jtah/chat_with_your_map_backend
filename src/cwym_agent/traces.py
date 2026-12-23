@@ -82,6 +82,8 @@ def _format_turn(record: dict) -> str:
     state = request.get("mapState") or {}
     if state.get("activeLayerIds") or state.get("filters"):
         lines.append(f"  Karte:    aktiv={state.get('activeLayerIds')} filter={json.dumps(state.get('filters'), ensure_ascii=False)}")
+    if state.get("selectedFeatures"):
+        lines.append(f"  Auswahl:  auswahl={len(state['selectedFeatures'])}")
     for call in record.get("llmCalls") or []:
         usage = call.get("usage") or {}
         lines.append(
